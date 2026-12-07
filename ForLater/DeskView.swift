@@ -71,8 +71,10 @@ struct DeskView: View {
     @State private var showingConfetti = false
     /// Set while a just-made item is being thrown away, so that doesn't count as clearing the desk.
     @State private var discardingNew = false
-    @State private var today: TodaySummary? = TodaySummarizer.load()
-    @State private var isGeneratingSummary = false
+    /// Summaries for the All tab and each category tab, by `TodaySummarizer.scopeKey`.
+    @State private var summaries: [String: TodaySummary] = TodaySummarizer.loadAll()
+    /// The tab whose summary is being written right now, if any.
+    @State private var generatingScope: String?
 
     private var showsToday: Bool { allSettings.first?.summaryEnabled ?? true }
 
@@ -228,6 +230,10 @@ struct DeskView: View {
             // After adding an item, once its sheet is closed.
             if closed { Task { await refreshSummary() } }
         }
+        .onChange(of: selectedCategory) { _, _ in
+            // Each tab has its own summary: write it the first time, or if it's due.
+            Task { await refreshSummary() }
+        }
         .onChange(of: categories) { _, newCategories in
             // If the selected category was deleted in Settings, go back to All.
             if let selected = selectedCategory, !newCategories.contains(selected) {
@@ -238,9 +244,10 @@ struct DeskView: View {
 
     private func todayCard(compact: Bool) -> some View {
         TodayCard(
-            summary: today,
+            title: selectedCategory?.name ?? "Today",
+            summary: summaries[currentScope],
             items: openItems,
-            isGenerating: isGeneratingSummary,
+            isGenerating: generatingScope == currentScope,
             compact: compact,
             onRefresh: { Task { await refreshSummary(force: true) } },
             onOpen: { sheet = .detail($0) },
@@ -250,25 +257,36 @@ struct DeskView: View {
     }
 
     /// Writes a new summary if an update time has passed (or `force`).
+    /// The tab being looked at: "all" or one category. Each has its own summary.
+    private var currentScope: String { TodaySummarizer.scopeKey(for: selectedCategory) }
+
+    /// Writes a new summary for the current tab if an update time has passed (or `force`).
     private func refreshSummary(force: Bool = false) async {
-        guard !isGeneratingSummary, showsToday else { return }
-        guard force || TodaySummarizer.needsRefresh(in: context, lastGenerated: today?.generatedAt) else { return }
-        isGeneratingSummary = true
-        let summary = await TodaySummarizer.generate(in: context)
-        TodaySummarizer.save(summary)
-        withAnimation { today = summary }
-        isGeneratingSummary = false
+        guard generatingScope == nil, showsToday else { return }
+        let scope = currentScope
+        let category = selectedCategory
+        // A category tab with nothing in it shows "Nothing in ..." instead of a card.
+        if category != nil, visibleItems.isEmpty { return }
+        guard force || TodaySummarizer.needsRefresh(in: context, category: category, lastGenerated: summaries[scope]?.generatedAt) else { return }
+        generatingScope = scope
+        let summary = await TodaySummarizer.generate(in: context, category: category)
+        var all = summaries
+        all[scope] = summary
+        TodaySummarizer.saveAll(all)
+        withAnimation { summaries = all }
+        generatingScope = nil
     }
 
     private func toggleChecked(_ todo: TodoEntry) {
-        guard var summary = today else { return }
+        let scope = currentScope
+        guard var summary = summaries[scope] else { return }
         if summary.checked.contains(todo.id) {
             summary.checked.remove(todo.id)
         } else {
             summary.checked.insert(todo.id)
         }
-        TodaySummarizer.save(summary)
-        today = summary
+        summaries[scope] = summary
+        TodaySummarizer.saveAll(summaries)
     }
 
     private func addItem() {

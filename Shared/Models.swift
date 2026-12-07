@@ -37,6 +37,11 @@ final class ForLaterItem {
     /// How this item reminds you (see `ReminderKind`). Empty for items made
     /// before reminder kinds existed: daily if `slotMinutes` is set, otherwise custom.
     var reminderKindRaw: String = ""
+    /// A short sentence for notifications, like "You have concert tickets to buy."
+    /// Written by on-device AI (see `ReminderSentences`).
+    var reminderSentence: String = ""
+    /// What `reminderSentence` was written from, so it's rewritten after edits.
+    var reminderSentenceSource: String = ""
 
     init(title: String = "", screenshot: Data? = nil, link: String = "") {
         self.title = title

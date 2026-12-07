@@ -95,7 +95,7 @@ final class ShareViewController: UIViewController {
     private func finish() {
         try? container.mainContext.save()
         Task { @MainActor in
-            await NotificationScheduler.reschedule(in: container.mainContext)
+            await NotificationScheduler.reschedule(in: container.mainContext, writeSentences: false)
             extensionContext?.completeRequest(returningItems: nil)
         }
     }

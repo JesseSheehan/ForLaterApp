@@ -2,8 +2,11 @@ import SwiftUI
 import SwiftData
 
 /// The Today card, pinned as the first card on the desk: a short summary,
-/// a to-do list built from your For Laters, and what's coming up.
+/// a to-do list built from your For Laters, and what's coming up. Each
+/// category tab has its own, about just that category.
 struct TodayCard: View {
+    /// "Today" on the All tab, or the category's name on its tab.
+    let title: String
     let summary: TodaySummary?
     /// Every open For Later, to look up the ones the to-dos point to.
     let items: [ForLaterItem]
@@ -85,7 +88,7 @@ struct TodayCard: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Label("Today", systemImage: "sun.max.fill")
+                Label(title, systemImage: title == "Today" ? "sun.max.fill" : "checklist")
                     .font(.title3.weight(.bold))
                     .foregroundStyle(.tint)
                 Text(Date().formatted(.dateTime.weekday(.wide).month(.wide).day()))

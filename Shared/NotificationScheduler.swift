@@ -30,8 +30,16 @@ enum NotificationScheduler {
 
     /// Rebuilds every pending check-in notification from the current data.
     @MainActor
-    static func reschedule(in context: ModelContext, now: Date = Date()) async {
+    /// - Parameter writeSentences: write missing reminder sentences with
+    ///   on-device AI first. Off in the share sheet, which has little memory.
+    static func reschedule(in context: ModelContext, now: Date = Date(), writeSentences: Bool = true) async {
         let center = UNUserNotificationCenter.current()
+
+        if writeSentences {
+            let reminderItems = ((try? context.fetch(FetchDescriptor<ForLaterItem>(predicate: #Predicate { $0.completedAt == nil }))) ?? [])
+                .filter { $0.reminderKind != .none }
+            await ReminderSentences.prepare(for: reminderItems, in: context)
+        }
 
         let pending = await center.pendingNotificationRequests()
         let ours = pending.map(\.identifier).filter { $0.hasPrefix(idPrefix) }
@@ -86,7 +94,7 @@ enum NotificationScheduler {
             let content = UNMutableNotificationContent()
             let count = due.count == 1 ? "1 For Later waiting" : "\(due.count) For Laters waiting"
             content.title = isWeekly ? "Weekly check-in: \(count)" : count
-            content.body = body(for: due)
+            content.body = ReminderSentences.body(for: due)
             content.sound = .default
             content.badge = NSNumber(value: due.count)
             content.threadIdentifier = "check-in"
@@ -99,12 +107,4 @@ enum NotificationScheduler {
         }
     }
 
-    private static func body(for due: [ForLaterItem]) -> String {
-        let titles = due.prefix(3).map { $0.title.isEmpty ? "Untitled" : $0.title }
-        var text = titles.joined(separator: ", ")
-        if due.count > 3 {
-            text += " and \(due.count - 3) more"
-        }
-        return text + ". Time to clear your desk."
-    }
 }

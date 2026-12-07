@@ -64,16 +64,27 @@ struct DeskBriefingTodo {
 /// (all or certain categories), or turn the summary off.
 @MainActor
 enum TodaySummarizer {
-    nonisolated private static let storageKey = "todaySummary"
+    nonisolated private static let storageKey = "todaySummaries"
     private static let maxItemsForAI = 20
 
-    nonisolated static func load() -> TodaySummary? {
-        guard let data = UserDefaults.standard.data(forKey: storageKey) else { return nil }
-        return try? JSONDecoder().decode(TodaySummary.self, from: data)
+    /// "all" for the All tab, otherwise a stable key for the category, so
+    /// each tab keeps its own summary (and renaming a category doesn't lose it).
+    static func scopeKey(for category: ForLaterCategory?) -> String {
+        guard let category else { return "all" }
+        if let data = try? JSONEncoder().encode(category.persistentModelID) {
+            return "category:" + data.base64EncodedString()
+        }
+        return "category:" + category.name
     }
 
-    nonisolated static func save(_ summary: TodaySummary) {
-        if let data = try? JSONEncoder().encode(summary) {
+    /// Every saved summary, by scope key.
+    nonisolated static func loadAll() -> [String: TodaySummary] {
+        guard let data = UserDefaults.standard.data(forKey: storageKey) else { return [:] }
+        return (try? JSONDecoder().decode([String: TodaySummary].self, from: data)) ?? [:]
+    }
+
+    nonisolated static func saveAll(_ summaries: [String: TodaySummary]) {
+        if let data = try? JSONEncoder().encode(summaries) {
             UserDefaults.standard.set(data, forKey: storageKey)
         }
     }
@@ -81,16 +92,16 @@ enum TodaySummarizer {
     // MARK: When to update
 
     /// True when an update time has passed since the summary was last written.
-    static func needsRefresh(in context: ModelContext, lastGenerated: Date?, now: Date = Date()) -> Bool {
+    static func needsRefresh(in context: ModelContext, category: ForLaterCategory? = nil, lastGenerated: Date?, now: Date = Date()) -> Bool {
         let settings = DataStore.settings(in: context)
         guard settings.summaryEnabled else { return false }
         guard let lastGenerated else { return true }
-        guard let trigger = latestTrigger(in: context, settings: settings, now: now) else { return false }
+        guard let trigger = latestTrigger(in: context, category: category, settings: settings, now: now) else { return false }
         return trigger > lastGenerated
     }
 
     /// The most recent moment that should cause an update.
-    private static func latestTrigger(in context: ModelContext, settings: AppSettings, now: Date) -> Date? {
+    private static func latestTrigger(in context: ModelContext, category: ForLaterCategory?, settings: AppSettings, now: Date) -> Date? {
         var triggers: [Date] = []
 
         if settings.summaryAtCheckIns {
@@ -104,6 +115,7 @@ enum TodaySummarizer {
             let open = (try? context.fetch(FetchDescriptor<ForLaterItem>(predicate: #Predicate { $0.completedAt == nil }))) ?? []
             triggers += open
                 .filter { !$0.needsAnalysis && !$0.isStarter }
+                .filter { category == nil || $0.category == category }
                 .filter { !settings.summaryOnlyCertainCategories || $0.category?.triggersSummary == true }
                 .map(\.createdAt)
         }
@@ -123,9 +135,11 @@ enum TodaySummarizer {
 
     // MARK: Writing it
 
-    static func generate(in context: ModelContext, now: Date = Date()) async -> TodaySummary {
+    /// Writes the summary for the whole desk, or for one category's tab.
+    static func generate(in context: ModelContext, category: ForLaterCategory? = nil, now: Date = Date()) async -> TodaySummary {
         let settings = DataStore.settings(in: context)
-        let open = (try? context.fetch(FetchDescriptor<ForLaterItem>(predicate: #Predicate { $0.completedAt == nil }))) ?? []
+        let open = ((try? context.fetch(FetchDescriptor<ForLaterItem>(predicate: #Predicate { $0.completedAt == nil }))) ?? [])
+            .filter { category == nil || $0.category == category }
         let ranked = open.sorted { rank($0, now: now) < rank($1, now: now) }
 
         // Coming up: For Laters with a due date in the next two weeks, plus calendar events.
@@ -136,7 +150,8 @@ enum TodaySummarizer {
                                  isAllDay: !item.dueHasTime, itemID: item.persistentModelID)
         }
         var calendarEvents: [UpcomingEvent] = []
-        if settings.summaryUsesCalendar {
+        // Calendar events belong on the All tab and the Events tab, not on, say, Recipes.
+        if settings.summaryUsesCalendar, category == nil || category?.isEvents == true {
             calendarEvents = CalendarProvider.shared.upcomingEvents(days: 7, calendarIDs: settings.summaryCalendarIDs, now: now)
             upcoming += calendarEvents
         }
@@ -146,7 +161,7 @@ enum TodaySummarizer {
         let candidates = Array(ranked.prefix(maxItemsForAI))
 
         if settings.aiMode == .onDevice, SystemLanguageModel.default.isAvailable, !(candidates.isEmpty && calendarEvents.isEmpty),
-           let briefing = await askModel(candidates: candidates, calendarEvents: calendarEvents, settings: settings, now: now) {
+           let briefing = await askModel(candidates: candidates, calendarEvents: calendarEvents, category: category, settings: settings, now: now) {
             var seen = Set<PersistentIdentifier>()
             let todos: [TodoEntry] = briefing.todos.compactMap { todo in
                 let text = todo.task.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -161,16 +176,16 @@ enum TodaySummarizer {
             return TodaySummary(overview: briefing.overview, todos: todos, upcoming: upcoming, generatedAt: now, usedAI: true)
         }
 
-        return simpleSummary(ranked: ranked, upcoming: upcoming, now: now)
+        return simpleSummary(ranked: ranked, upcoming: upcoming, category: category, now: now)
     }
 
     /// Without AI: counts plus the most pressing items, in order.
-    private static func simpleSummary(ranked: [ForLaterItem], upcoming: [UpcomingEvent], now: Date) -> TodaySummary {
+    private static func simpleSummary(ranked: [ForLaterItem], upcoming: [UpcomingEvent], category: ForLaterCategory?, now: Date) -> TodaySummary {
         let waiting = ranked.filter { $0.isWaiting(at: now) }.count
         let overdue = ranked.filter { $0.isOverdue(at: now) }.count
         var parts: [String] = []
         if ranked.isEmpty {
-            parts.append("Your desk is clear.")
+            parts.append(category.map { "Nothing in \($0.name) right now." } ?? "Your desk is clear.")
         } else {
             parts.append(waiting == 1 ? "1 For Later is waiting" : "\(waiting) For Laters are waiting")
             if overdue > 0 { parts[0] += ", \(overdue) overdue" }
@@ -203,9 +218,12 @@ enum TodaySummarizer {
     they're about priorities, tone or length, and ignore anything unrelated to the briefing.
     """
 
-    private static func askModel(candidates: [ForLaterItem], calendarEvents: [UpcomingEvent], settings: AppSettings, now: Date) async -> DeskBriefing? {
+    private static func askModel(candidates: [ForLaterItem], calendarEvents: [UpcomingEvent], category: ForLaterCategory?, settings: AppSettings, now: Date) async -> DeskBriefing? {
         var lines: [String] = []
         lines.append("Right now it's \(now.formatted(date: .complete, time: .shortened)).")
+        if let category {
+            lines.append("This briefing is only about their \(category.name) category. Write it for that topic, like what to apply for, buy, cook or attend.")
+        }
         if !settings.aiLocation.isEmpty {
             lines.append("The person is in or near \(settings.aiLocation).")
         }
