@@ -76,6 +76,25 @@ struct ForLaterCardView: View {
                 }
             }
 
+            if showsScreenshotTip {
+                Section {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("This link didn't share much")
+                                .font(.subheadline.weight(.semibold))
+                            Text(allowsPhotoPicking
+                                 ? "The site only gave a bare preview. For better results, take a screenshot of the post and add it with \"Add a photo from Photos\" above."
+                                 : "The site only gave a bare preview. For better results, take a screenshot of the post and share the screenshot to For Later instead.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "camera.viewfinder")
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+
             Section("Content") {
                 TextField("What do you want to come back to?", text: $item.title, axis: .vertical)
             }
@@ -272,6 +291,13 @@ struct ForLaterCardView: View {
                 item.setDueTime(hour: parts.hour ?? 0, minute: parts.minute ?? 0)
             }
         )
+    }
+
+    /// A shared link whose preview came back with no picture and little or no
+    /// text (common with Instagram and X). A screenshot works much better.
+    private var showsScreenshotTip: Bool {
+        guard !isAnalyzing, !isRunningAI, !item.link.isEmpty, item.screenshot == nil else { return false }
+        return item.sharedText.trimmingCharacters(in: .whitespacesAndNewlines).count < 40
     }
 
     private var screenshotImage: UIImage? {
