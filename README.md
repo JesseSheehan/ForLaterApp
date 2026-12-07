@@ -7,15 +7,16 @@ For Later is an iPhone app for everything you mean to come back to: a job to app
 The AI runs entirely on your iPhone. There are no accounts and no For Later servers, and your items sync through your own iCloud.
 
 <p align="center">
-  <img src="docs/screenshots/today-summary.png" width="250" alt="The Today card: an AI summary and to-do list for everything on your desk">
-  <img src="docs/screenshots/apply-to-job.png" width="250" alt="A job listing screenshot turned into an 'Apply to Associate Product Manager at TalentHop' card">
-  <img src="docs/screenshots/concert-tickets.png" width="250" alt="An overdue concert card, highlighted in red, with its due date and reminder">
+  <img src="docs/screenshots/share-sheet.png" width="200" alt="Sharing a post to For Later: the card opens and the AI starts reading the screenshot">
+  <img src="docs/screenshots/today-summary.png" width="200" alt="The Today card: an AI summary and to-do list for everything on your desk">
+  <img src="docs/screenshots/apply-to-job.png" width="200" alt="A job listing screenshot turned into an 'Apply to Associate Product Manager at TalentHop' card">
+  <img src="docs/screenshots/concert-tickets.png" width="200" alt="An overdue concert card, highlighted in red, with its due date and reminder">
 </p>
 
 ## What it can do
 
 ### Save anything from the share sheet
-- Share a **screenshot, photo, web page, or post** from Instagram, TikTok, YouTube, X, Reddit and more. The card opens right away, and nothing is lost if you close it early.
+- Share a **screenshot, photo, web page, or post** from Instagram, TikTok, YouTube, X, Reddit and more. The card opens right away and shows "Reading your screenshot…" while the AI fills it in (first screenshot above). Nothing is lost if you close it early.
 - You can also add one yourself with **+**, picking a photo from your library.
 - Each For Later remembers **where it came from**: a screenshot, a photo, a website, a social media app or a video site.
 
