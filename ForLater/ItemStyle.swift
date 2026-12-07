@@ -22,18 +22,28 @@ struct ItemBadges: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background(.fill.tertiary, in: Capsule())
-            Label(item.sourceLabel, systemImage: item.source.systemImage)
-                .labelStyle(.titleAndIcon)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            // Just the icon when "Revived" or "Overdue" also need the room.
+            let crowded = item.isRevived || item.isOverdue(at: now)
+            Group {
+                if crowded {
+                    Image(systemName: item.source.systemImage)
+                        .accessibilityLabel(item.sourceLabel)
+                } else {
+                    Label(item.sourceLabel, systemImage: item.source.systemImage)
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(.secondary)
             Spacer(minLength: 0)
             if item.isRevived {
                 Label("Revived", systemImage: "arrow.uturn.backward.circle.fill")
                     .foregroundStyle(Color.purple)
+                    .fixedSize()
             }
             if item.isOverdue(at: now) {
                 Label("Overdue", systemImage: "exclamationmark.circle.fill")
                     .foregroundStyle(Color.red)
+                    .fixedSize()
             }
         }
         .font(.caption.weight(.semibold))
