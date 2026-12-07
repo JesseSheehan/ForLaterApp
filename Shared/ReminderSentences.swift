@@ -2,22 +2,26 @@ import Foundation
 import SwiftData
 import FoundationModels
 
-/// What we ask the on-device model for: one short reminder sentence.
+/// What we ask the on-device model for: one short action phrase.
 @Generable
 struct ReminderSentence {
-    @Guide(description: "One short, friendly sentence under 12 words that tells the person what they need to do, starting with 'You'. For example 'You have concert tickets you need to purchase.' or 'You have some jobs to apply for.'")
+    @Guide(description: "A short action phrase under 8 words that finishes the sentence 'You need to ...'. Lowercase, starting with a verb, no period. For example 'watch a MacRumors video', 'make the chicken tikka recipe', 'buy Tame Impala tickets' or 'apply to some jobs'.")
     var sentence: String
 }
 
-/// Short sentences for notifications, like "You have some jobs to apply for."
+/// The notification text, written as one list: "You need to watch a MacRumors
+/// video, make a recipe, and more."
 ///
-/// Each item gets its own sentence, and each category with several waiting
-/// items gets one sentence for the group. They're written ahead of time by
+/// Each item gets its own action phrase ("watch a MacRumors video"), and each
+/// category with several waiting items gets one phrase for the group
+/// ("apply to some jobs"). They're written ahead of time by
 /// on-device AI (in the app, not the share sheet) and saved, because
 /// notifications are scheduled in advance. Without AI, a plain sentence is used.
 @MainActor
 enum ReminderSentences {
-    private static let groupCacheKey = "reminderGroupSentences"
+    private static let groupCacheKey = "reminderGroupPhrases"
+    /// Changing this rewrites every saved phrase (the old ones were full sentences).
+    private static let version = "phrase2"
     /// Keeps a single update quick; the rest are written next time.
     private static let maxNewPerRun = 20
 
@@ -60,14 +64,13 @@ enum ReminderSentences {
     private static func write(prompt: String) async -> String? {
         do {
             let session = LanguageModelSession(instructions: """
-            You write very short reminder sentences for a notification on someone's iPhone. \
-            Say what they need to do, not what the item is called. Keep names only when they \
-            help, like a band or a store. Never list everything. Under 12 words, one sentence.
+            You write very short action phrases for a reminder notification on someone's iPhone. \
+            Each phrase finishes the sentence "You need to ...". Say what they need to do, not \
+            what the item is called. Keep names only when they help, like a band or a store. \
+            Never list everything. Under 8 words.
             """)
             let response = try await session.respond(to: prompt, generating: ReminderSentence.self)
-            let sentence = response.content.sentence.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !sentence.isEmpty else { return nil }
-            return sentence.hasSuffix(".") || sentence.hasSuffix("!") || sentence.hasSuffix("?") ? sentence : sentence + "."
+            return cleanPhrase(response.content.sentence)
         } catch {
             print("For Later: reminder sentence failed: \(error)")
             return nil
@@ -75,7 +78,7 @@ enum ReminderSentences {
     }
 
     private static func itemPrompt(_ item: ForLaterItem) -> String {
-        var lines = ["Write a reminder sentence for this saved item."]
+        var lines = ["Write the action phrase for this saved item."]
         lines.append("Title: \(item.title.isEmpty ? "Untitled" : item.title)")
         if let category = item.category?.name { lines.append("Category: \(category)") }
         let notes = item.notes.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -85,7 +88,7 @@ enum ReminderSentences {
     }
 
     private static func groupPrompt(category: String, items: [ForLaterItem]) -> String {
-        var lines = ["Write one reminder sentence that covers all of these saved items\(category.isEmpty ? "" : " in the \(category) category"), like 'You have some jobs to apply for.'"]
+        var lines = ["Write one action phrase that covers all of these saved items\(category.isEmpty ? "" : " in the \(category) category"), like 'apply to some jobs'."]
         for item in items.prefix(10) {
             lines.append("- \(item.title.isEmpty ? "Untitled" : item.title)")
         }
@@ -94,8 +97,9 @@ enum ReminderSentences {
 
     // MARK: Using them
 
-    /// The notification text for the items due at one check-in: a sentence per
-    /// category (or per item when it's the only one), most urgent first.
+    /// The notification text for the items due at one check-in, as one list
+    /// sentence, most urgent first: "You need to watch a MacRumors video,
+    /// make a recipe, and more." What doesn't fit becomes "and more".
     static func body(for due: [ForLaterItem]) -> String {
         var order: [String] = []
         var groups: [String: [ForLaterItem]] = [:]
@@ -106,46 +110,87 @@ enum ReminderSentences {
         }
 
         let cache = groupCache
-        let sentences = order.compactMap { name -> String? in
+        let phrases = order.compactMap { name -> String? in
             guard let members = groups[name], let first = members.first else { return nil }
             if members.count == 1 {
-                return first.reminderSentence.isEmpty ? plainSentence(for: first) : first.reminderSentence
+                return isCurrent(first) ? first.reminderSentence : plainPhrase(for: first)
             }
-            // The group sentence was written for every open item in the category,
+            // The group phrase was written for every open item in the category,
             // which may be more than are due now. It's general, so it still fits.
             let allInCategory = (first.category?.items ?? members).filter { $0.completedAt == nil && $0.reminderKind != .none }
             return cache[groupKey(category: name, items: allInCategory)]
                 ?? cache[groupKey(category: name, items: members)]
-                ?? plainSentence(category: name, count: members.count)
+                ?? plainPhrase(category: name, count: members.count)
         }
-
-        var text = sentences.prefix(2).joined(separator: " ")
-        let rest = sentences.count - 2
-        if rest > 0 {
-            text += rest == 1 ? " Plus 1 more thing." : " Plus \(rest) more things."
-        }
-        return text
+        return listSentence(phrases)
     }
 
-    private static func plainSentence(for item: ForLaterItem) -> String {
-        "Don't forget: \(item.title.isEmpty ? "your For Later" : item.title)."
+    /// Up to 3 phrases, and about two lines of a notification, then "and more".
+    static func listSentence(_ phrases: [String], maxPhrases: Int = 3, maxLength: Int = 110) -> String {
+        var shown: [String] = []
+        var length = "You need to ".count
+        for phrase in phrases {
+            guard shown.count < maxPhrases, shown.isEmpty || length + phrase.count + 2 <= maxLength else { break }
+            shown.append(phrase)
+            length += phrase.count + 2
+        }
+        let hasMore = shown.count < phrases.count
+        let list: String
+        switch (shown.count, hasMore) {
+        case (0, _): return "You have For Laters waiting."
+        case (1, false): list = shown[0]
+        case (1, true): list = "\(shown[0]), and more"
+        case (2, false): list = "\(shown[0]) and \(shown[1])"
+        case (_, true): list = shown.joined(separator: ", ") + ", and more"
+        default: list = shown.dropLast().joined(separator: ", ") + ", and " + shown.last!
+        }
+        return "You need to \(list)."
     }
 
-    private static func plainSentence(category: String, count: Int) -> String {
-        category.isEmpty
-            ? "You have \(count) For Laters waiting."
-            : "You have \(count) \(category) For Laters waiting."
+    /// Without AI: the title, which is often already an action like "Watch ... on YouTube".
+    private static func plainPhrase(for item: ForLaterItem) -> String {
+        let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return "check a For Later" }
+        let verbs = ["watch", "read", "buy", "apply", "visit", "make", "cook", "try", "listen", "call", "book", "order", "get", "go"]
+        let firstWord = title.split(separator: " ").first.map { $0.lowercased() } ?? ""
+        if verbs.contains(firstWord) {
+            return title.prefix(1).lowercased() + title.dropFirst()
+        }
+        return "check out \(title)"
+    }
+
+    private static func plainPhrase(category: String, count: Int) -> String {
+        category.isEmpty ? "check \(count) For Laters" : "check \(count) \(category) items"
+    }
+
+    /// Lowercase first letter, no ending period, and no "You need to" if the model added it.
+    private static func cleanPhrase(_ raw: String) -> String? {
+        var phrase = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["You need to ", "you need to ", "You have to ", "Need to "] where phrase.hasPrefix(prefix) {
+            phrase = String(phrase.dropFirst(prefix.count))
+        }
+        while let last = phrase.last, ".!".contains(last) { phrase.removeLast() }
+        guard !phrase.isEmpty else { return nil }
+        // Keep names like "MacRumors" or "YouTube" as they are; only lower a plain first word.
+        if let first = phrase.split(separator: " ").first, first.dropFirst().allSatisfy({ $0.isLowercase }) {
+            phrase = phrase.prefix(1).lowercased() + phrase.dropFirst()
+        }
+        return phrase
     }
 
     // MARK: Bookkeeping
 
     /// What an item's sentence was written from. If the title or notes change, it's rewritten.
     private static func sourceText(for item: ForLaterItem) -> String {
-        "\(item.title)|\(item.notes.prefix(200))|\(item.category?.name ?? "")"
+        "\(version)|\(item.title)|\(item.notes.prefix(200))|\(item.category?.name ?? "")"
+    }
+
+    private static func isCurrent(_ item: ForLaterItem) -> Bool {
+        !item.reminderSentence.isEmpty && item.reminderSentenceSource == sourceText(for: item)
     }
 
     private static func groupKey(category: String, items: [ForLaterItem]) -> String {
-        category + "|" + items.map(\.title).sorted().joined(separator: "|")
+        version + "|" + category + "|" + items.map(\.title).sorted().joined(separator: "|")
     }
 
     private static var groupCache: [String: String] {
