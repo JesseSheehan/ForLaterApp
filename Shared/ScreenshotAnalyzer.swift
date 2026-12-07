@@ -44,7 +44,7 @@ struct AnalysisContext {
 /// The structured answer we ask Apple's on-device model for.
 @Generable
 struct ScreenshotSummary {
-    @Guide(description: "A short, specific title under 10 words. Always include the names that matter: the band or artist, product, brand, dish, person, place or event. For example 'Tame Impala tour, Chicago Mar 14' or 'Italian sub from Gino's', never just 'Tour dates' or 'Picture'.")
+    @Guide(description: "A short, specific title under 10 words that makes clear what the person will want to do with it, using context clues. Always include the names that matter: the band or artist, product, brand, dish, person, place or event. A recipe: '[dish] Recipe', like 'Chicken Tikka Masala Recipe'. A YouTube or other video: 'Watch [video name] on YouTube'. An article: 'Read [headline]'. A product: 'Buy [product]'. A job listing: 'Apply to [role] at [company]'. A concert or tour: '[artist] concert, [city] [date]'. A place: 'Visit [place]'. Never just 'Tour dates', 'Video' or 'Picture'.")
     var title: String
 
     @Guide(description: "Exactly one category name, copied from the list of categories provided.")
@@ -122,6 +122,12 @@ enum ScreenshotAnalyzer {
         } else if !findings.labels.isEmpty {
             result.title = findings.labels[0].capitalized
             result.notes = "Looks like: " + findings.labels.prefix(3).joined(separator: ", ")
+        }
+
+        // Without AI, a video link still gets an action title: "Watch ... on YouTube".
+        let origin = ItemSource.detect(link: result.link ?? "")
+        if origin.source == .video, !result.title.isEmpty, !result.title.lowercased().hasPrefix("watch") {
+            result.title = "Watch \(result.title) on \(origin.name)"
         }
 
         if let due = firstUpcomingDate(in: allText) {
@@ -263,7 +269,10 @@ enum ScreenshotAnalyzer {
     private static let instructions = """
     You help someone save things from screenshots and shared links so they can come back to them later. \
     You get the screenshot and the text read from it. Work out what the person most likely \
-    wants to come back to, and describe it specifically, with names. If the screenshot is a \
+    wants to come back to, and describe it specifically, with names. Use context clues, like \
+    where it was shared from (a video site, social media app or website), a list of ingredients, \
+    a price or an "apply" button, to work out what they'll want to do, and make the title say \
+    it: a recipe, a video to watch, an article to read, something to buy. If the screenshot is a \
     photo with little or no text, say what it shows. Choose the single best category from the \
     list provided, using the person's own category names exactly. Prefer a category for events \
     for anything with a date or time to attend, and a category for content for articles, videos, \
@@ -316,6 +325,7 @@ enum ScreenshotAnalyzer {
         Today is \(now.formatted(date: .complete, time: .omitted)).
         \(location)
         Categories: \(context.categoryNames.joined(separator: ", "))
+        Shared from: \(ItemSource.promptDescription(link: link ?? ""))
         Link: \(link ?? "none")
         Shared with the link (title, author, caption): \((sharedText ?? "").isEmpty ? "none" : String((sharedText ?? "").prefix(800)))
         Things recognized in the image: \(findings.labels.isEmpty ? "none" : findings.labels.joined(separator: ", "))

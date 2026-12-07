@@ -198,6 +198,7 @@ struct ForLaterCardView: View {
             Task {
                 if let data = try? await selection.loadTransferable(type: Data.self) {
                     item.screenshot = ScreenshotAnalyzer.preparedImageData(from: data)
+                    if item.link.isEmpty { item.source = .photo }
                 }
             }
         }
@@ -290,6 +291,7 @@ struct ForLaterCardView: View {
     private func runAI() async {
         isRunningAI = true
         defer { isRunningAI = false }
+        if !item.link.isEmpty { item.setSource(fallback: item.source) }
         await ScreenshotAnalyzer.enrichFromLink(item)
         let result = await ScreenshotAnalyzer.analyze(
             imageData: item.screenshot,

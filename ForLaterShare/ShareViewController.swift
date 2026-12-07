@@ -35,6 +35,7 @@ final class ShareViewController: UIViewController {
         )
         newItem.needsAnalysis = true
         newItem.sharedText = text ?? ""
+        newItem.setSource(fallback: .screenshot)
         context.insert(newItem)
         try? context.save()
         item = newItem

@@ -82,6 +82,7 @@ struct ItemDetailView: View {
                         infoRow("Reminder", item.remindAt.formatted(date: .abbreviated, time: .shortened), systemImage: "bell")
                     }
                     infoRow("Added", item.createdAt.formatted(date: .abbreviated, time: .shortened), systemImage: "plus.circle")
+                    infoRow("From", item.sourceLabel, systemImage: item.source.systemImage)
                     if let engine = AnalysisEngine(rawValue: item.analysisEngineRaw), engine != .none {
                         infoRow("Filled in by", engine.label, systemImage: "cpu")
                     }

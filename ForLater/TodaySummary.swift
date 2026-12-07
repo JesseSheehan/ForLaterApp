@@ -70,11 +70,10 @@ enum TodaySummarizer {
     /// "all" for the All tab, otherwise a stable key for the category, so
     /// each tab keeps its own summary (and renaming a category doesn't lose it).
     static func scopeKey(for category: ForLaterCategory?) -> String {
+        // Not the model's persistent id: its encoded form isn't the same from
+        // one call to the next, so summaries saved under it were never found.
         guard let category else { return "all" }
-        if let data = try? JSONEncoder().encode(category.persistentModelID) {
-            return "category:" + data.base64EncodedString()
-        }
-        return "category:" + category.name
+        return "category:" + category.stableKey
     }
 
     /// Every saved summary, by scope key.

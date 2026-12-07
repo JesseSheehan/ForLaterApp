@@ -22,6 +22,10 @@ struct ItemBadges: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background(.fill.tertiary, in: Capsule())
+            Label(item.sourceLabel, systemImage: item.source.systemImage)
+                .labelStyle(.titleAndIcon)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
             Spacer(minLength: 0)
             if item.isRevived {
                 Label("Revived", systemImage: "arrow.uturn.backward.circle.fill")

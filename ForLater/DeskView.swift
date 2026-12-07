@@ -275,6 +275,10 @@ struct DeskView: View {
         TodaySummarizer.saveAll(all)
         withAnimation { summaries = all }
         generatingScope = nil
+        // The user switched tabs while this one was being written: do theirs now.
+        if currentScope != scope {
+            await refreshSummary()
+        }
     }
 
     private func toggleChecked(_ todo: TodoEntry) {
@@ -291,6 +295,7 @@ struct DeskView: View {
 
     private func addItem() {
         let item = ForLaterItem()
+        item.source = .manual
         // Start in the category of the tab you're looking at.
         item.category = selectedCategory
         context.insert(item)

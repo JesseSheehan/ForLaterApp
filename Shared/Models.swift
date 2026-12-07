@@ -42,6 +42,10 @@ final class ForLaterItem {
     var reminderSentence: String = ""
     /// What `reminderSentence` was written from, so it's rewritten after edits.
     var reminderSentenceSource: String = ""
+    /// Where it came from (see `ItemSource`). Empty for older items: worked out from the link.
+    var sourceRaw: String = ""
+    /// The app or site, like "YouTube", "Instagram" or "nytimes.com". Empty if none.
+    var sourceName: String = ""
 
     init(title: String = "", screenshot: Data? = nil, link: String = "") {
         self.title = title
@@ -159,6 +163,9 @@ final class ForLaterCategory {
     /// Adding an item here updates the Today summary, when the user picked
     /// "certain categories" for that.
     var triggersSummary: Bool = false
+    /// A random id given the first time it's needed, so things saved per
+    /// category (like its Today summary) survive renames and app restarts.
+    var stableID: String = ""
     @Relationship(deleteRule: .nullify, inverse: \ForLaterItem.category)
     var items: [ForLaterItem]? = []
 
@@ -176,6 +183,12 @@ final class ForLaterCategory {
     /// Events items get the due date option.
     var isEvents: Bool { builtInKey == "events" }
     var isContent: Bool { builtInKey == "content" }
+
+    /// `stableID`, made the first time it's asked for.
+    var stableKey: String {
+        if stableID.isEmpty { stableID = UUID().uuidString }
+        return stableID
+    }
 
     var defaultReminder: ReminderKind {
         get { ReminderKind(rawValue: defaultReminderRaw) ?? .daily }
