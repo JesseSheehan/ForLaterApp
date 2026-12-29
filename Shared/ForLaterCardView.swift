@@ -10,30 +10,18 @@ struct ForLaterCardView: View {
     var isAnalyzing: Bool = false
     /// In the app (not the share sheet): pick a photo and run the AI on demand.
     var allowsPhotoPicking: Bool = false
-    /// A brand-new item: picking its category applies that category's default reminder.
+    /// A brand-new item (not editing one already saved).
     var isNew: Bool = false
     var onCancel: (() -> Void)?
     var onDone: () -> Void
 
     @Query(sort: \ForLaterCategory.sortOrder) private var categories: [ForLaterCategory]
-    @Query(sort: [SortDescriptor(\CheckInTime.hour), SortDescriptor(\CheckInTime.minute)])
-    private var checkInTimes: [CheckInTime]
-
-    /// Minutes after midnight of the chosen check-in time, or `customChoice`.
-    @State private var reminderChoice: Int = Self.unsetChoice
     @State private var showingNewCategory = false
     @State private var newCategoryName = ""
     @State private var photoSelection: PhotosPickerItem?
     @State private var aiMode: AIMode = .onDevice
     @State private var isRunningAI = false
-    @State private var weeklyLabel = ""
-    /// True once the user picks a reminder by hand, so a category default doesn't override it.
-    @State private var userPickedReminder = false
-
-    private static let unsetChoice = -2
-    private static let customChoice = -1
-    private static let weeklyChoice = -3
-    private static let noneChoice = -4
+    @State private var confirmingArchive = false
 
     var body: some View {
         Form {
@@ -109,6 +97,19 @@ struct ForLaterCardView: View {
                 Button("New category…") { showingNewCategory = true }
             }
 
+            Section {
+                Picker("Next step", selection: $item.nextStep) {
+                    ForEach(NextStep.allCases) { step in
+                        Label(step.label, systemImage: step.systemImage).tag(step)
+                    }
+                }
+                if item.nextStep == .other {
+                    TextField("What's the next step?", text: $item.nextStepCustom)
+                }
+            } footer: {
+                Text("Your reminders say this, like \"Review the ROAR poster.\"")
+            }
+
             if item.category?.isEvents == true || item.dueDate != nil {
                 Section {
                     Toggle("Due date", isOn: dueDateEnabled)
@@ -141,35 +142,45 @@ struct ForLaterCardView: View {
             }
 
             Section {
-                Picker("Remind me", selection: reminderPickerBinding) {
-                    Section("Daily check-in") {
-                        ForEach(checkInTimes) { time in
-                            Text(time.label).tag(time.minutesAfterMidnight)
-                        }
+                Picker("Remind me", selection: reminderKindBinding) {
+                    ForEach(ReminderKind.allCases) { kind in
+                        Text(kind.label).tag(kind)
                     }
-                    Text("Weekly check-in").tag(Self.weeklyChoice)
-                    Text("Custom date and time").tag(Self.customChoice)
-                    Text("No reminder").tag(Self.noneChoice)
                 }
-                switch reminderChoice {
-                case Self.customChoice:
+                if item.reminderKind == .custom {
                     DatePicker("When", selection: $item.remindAt, in: Date()...)
-                case Self.noneChoice:
-                    EmptyView()
-                default:
-                    LabeledContent("Next reminder", value: item.remindAt.formatted(date: .abbreviated, time: .shortened))
-                        .foregroundStyle(.secondary)
                 }
             } header: {
                 Text("Reminder")
             } footer: {
-                switch reminderChoice {
-                case Self.weeklyChoice:
-                    Text("Only mentioned at your weekly check-in (\(weeklyLabel)). Good for things that don't need a daily nudge, like recipes.")
-                case Self.noneChoice:
+                switch item.reminderKind {
+                case .category:
+                    Text(categoryReminderText)
+                case .custom:
+                    Text("You'll get a notification about just this item then, and it's still included in \(item.category?.name ?? "its category")'s reminders.")
+                case .none:
                     Text("No notifications. It stays on your desk and in your Today summary until you mark it Done.")
-                default:
-                    Text("Tip: a single daily check-in works best. Make it part of your routine.")
+                }
+            }
+
+            Section {
+                Picker("Repeat", selection: $item.recurrence) {
+                    ForEach(Recurrence.allCases) { recurrence in
+                        Text(recurrence.label).tag(recurrence)
+                    }
+                }
+                if !isNew, item.isRecurring {
+                    Button("Archive this repeating item", role: .destructive) {
+                        confirmingArchive = true
+                    }
+                }
+            } header: {
+                Text("Repeat")
+            } footer: {
+                if item.isRecurring {
+                    Text("When you mark it Done, it leaves your desk and comes back \(item.recurrence.label.lowercased()). Repeating items don't expire.")
+                } else {
+                    Text("For things you do again and again, like paying a bill.")
                 }
             }
 
@@ -195,6 +206,7 @@ struct ForLaterCardView: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button {
+                    if item.nextStepRaw.isEmpty, !item.needsAnalysis, !isAnalyzing { item.nextStep = .review }
                     try? context.save()
                     onDone()
                 } label: {
@@ -207,11 +219,7 @@ struct ForLaterCardView: View {
         .onAppear {
             let settings = DataStore.settings(in: context)
             aiMode = settings.aiMode
-            weeklyLabel = settings.weeklyLabel
-            setUpReminderChoice()
-            applyCategoryDefault()
         }
-        .onChange(of: item.category) { _, _ in applyCategoryDefault() }
         .onChange(of: photoSelection) { _, selection in
             guard let selection else { return }
             Task {
@@ -221,15 +229,15 @@ struct ForLaterCardView: View {
                 }
             }
         }
-        .onChange(of: checkInTimes.count) { _, _ in setUpReminderChoice() }
-        .onChange(of: reminderChoice) { _, newValue in
-            switch newValue {
-            case Self.customChoice: Reminders.apply(.custom, to: item, in: context)
-            case Self.weeklyChoice: Reminders.apply(.weekly, to: item, in: context)
-            case Self.noneChoice: Reminders.apply(.none, to: item, in: context)
-            case let slot where slot >= 0: Reminders.apply(.daily, slot: slot, to: item, in: context)
-            default: break
+        .confirmationDialog("Archive this repeating item?", isPresented: $confirmingArchive, titleVisibility: .visible) {
+            Button("Archive", role: .destructive) {
+                item.recurrence = .never
+                item.hiddenUntil = nil
+                Archive.archive(item, in: context)
+                onDone()
             }
+        } message: {
+            Text("It stops repeating and moves to the archive. You can bring it back from there.")
         }
         .alert("New category", isPresented: $showingNewCategory) {
             TextField("Name, like Jobs or Gifts", text: $newCategoryName)
@@ -328,51 +336,21 @@ struct ForLaterCardView: View {
         ScreenshotAnalyzer.apply(result, to: item, categories: categories, overwrite: true)
     }
 
-    /// The picker's binding: notes that the user chose, so category defaults leave it alone.
-    private var reminderPickerBinding: Binding<Int> {
+    private var reminderKindBinding: Binding<ReminderKind> {
         Binding(
-            get: { reminderChoice },
-            set: { newValue in
-                userPickedReminder = true
-                reminderChoice = newValue
-            }
+            get: { item.reminderKind },
+            set: { Reminders.apply($0, to: item) }
         )
     }
 
-    private func setUpReminderChoice() {
-        guard reminderChoice == Self.unsetChoice else { return }
-        switch item.reminderKind {
-        case .weekly:
-            reminderChoice = Self.weeklyChoice
-        case .none:
-            reminderChoice = Self.noneChoice
-        case .daily, .custom:
-            guard !checkInTimes.isEmpty else { return }
-            if let slot = item.slotMinutes, checkInTimes.contains(where: { $0.minutesAfterMidnight == slot }) {
-                reminderChoice = slot
-            } else if item.slotMinutes == nil && item.remindAt > Date() && !item.needsAnalysis && !item.title.isEmpty {
-                reminderChoice = Self.customChoice
-            } else {
-                reminderChoice = checkInTimes[0].minutesAfterMidnight
-            }
+    /// "Events reminds you weekdays at 10:00 AM." for the chosen category.
+    private var categoryReminderText: String {
+        guard let category = item.category else { return "Choose a category to see when it reminds you." }
+        let schedule = category.schedule
+        guard schedule.frequency != .none else {
+            return "\(category.name) doesn't send reminders. You can change that in Settings > Categories."
         }
-    }
-
-    /// For a new item: use its category's default reminder, unless the user already picked one.
-    private func applyCategoryDefault() {
-        guard isNew, !userPickedReminder, let category = item.category else { return }
-        switch category.defaultReminder {
-        case .daily:
-            if reminderChoice < 0, let first = checkInTimes.first {
-                reminderChoice = first.minutesAfterMidnight
-            }
-        case .weekly:
-            reminderChoice = Self.weeklyChoice
-        case .none:
-            reminderChoice = Self.noneChoice
-        case .custom:
-            reminderChoice = Self.customChoice
-        }
+        return "\(category.name) reminds you \(schedule.summary.prefix(1).lowercased() + schedule.summary.dropFirst()). You can change that in Settings > Categories."
     }
 
     private func addCategory() {

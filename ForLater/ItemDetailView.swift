@@ -10,6 +10,9 @@ struct ItemDetailView: View {
     @State private var isEditing = false
     @State private var showingAddToCalendar = false
     @State private var addedToCalendar = false
+    @Query private var allSettings: [AppSettings]
+
+    private var defaultExpiryDays: Int { allSettings.first?.defaultExpiryDays ?? 21 }
 
     var body: some View {
         NavigationStack {
@@ -73,13 +76,27 @@ struct ItemDetailView: View {
                     if let due = item.dueLabel {
                         infoRow("Due", due, systemImage: "calendar", color: item.isOverdue(at: now) ? Color.red : nil)
                     }
+                    if !item.nextStepRaw.isEmpty {
+                        infoRow("Next step", item.nextStepLabel, systemImage: item.nextStep.systemImage)
+                    }
                     switch item.reminderKind {
                     case .none:
-                        infoRow("Reminder", "None", systemImage: "bell.slash")
-                    case .weekly:
-                        infoRow("Weekly check-in", item.remindAt.formatted(date: .abbreviated, time: .shortened), systemImage: "bell")
-                    case .daily, .custom:
-                        infoRow("Reminder", item.remindAt.formatted(date: .abbreviated, time: .shortened), systemImage: "bell")
+                        infoRow("Reminders", "None", systemImage: "bell.slash")
+                    case .category:
+                        infoRow("Reminders", item.category?.schedule.summary ?? "With its category", systemImage: "bell")
+                    case .custom:
+                        infoRow("Reminder", item.remindAt.formatted(date: .abbreviated, time: .shortened), systemImage: "bell.badge")
+                    }
+                    if item.isRecurring {
+                        infoRow("Repeats", item.recurrence.label, systemImage: "repeat")
+                    }
+                    if let back = item.hiddenUntil, back > now {
+                        infoRow("Back on your desk", back.formatted(date: .abbreviated, time: .shortened), systemImage: "calendar.badge.clock")
+                    }
+                    if let expiredAt = item.expiredAt {
+                        infoRow("Expired", expiredAt.formatted(date: .abbreviated, time: .omitted), systemImage: "hourglass", color: .orange)
+                    } else if let expires = item.expiryDate(defaultDays: defaultExpiryDays) {
+                        infoRow("Expires", expires.formatted(date: .abbreviated, time: .omitted), systemImage: "hourglass")
                     }
                     infoRow("Added", item.createdAt.formatted(date: .abbreviated, time: .shortened), systemImage: "plus.circle")
                     infoRow("From", item.sourceLabel, systemImage: item.source.systemImage)
@@ -116,7 +133,7 @@ struct ItemDetailView: View {
 
                 if !item.isCompleted {
                     Button {
-                        Archive.archive(item, in: context)
+                        Reminders.complete(item, in: context)
                         dismiss()
                     } label: {
                         Label("Done", systemImage: "checkmark")

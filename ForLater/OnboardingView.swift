@@ -87,6 +87,7 @@ struct OnboardingView: View {
         starter.remindAt = Date()
         context.insert(starter)
         try? context.save()
+        Reminders.applyOnboardingTimes(in: context)
         Task { await NotificationScheduler.reschedule(in: context) }
         onFinish()
     }
@@ -101,7 +102,7 @@ private struct CheckInTimesStep: View {
     @Query(sort: [SortDescriptor(\CheckInTime.hour), SortDescriptor(\CheckInTime.minute)])
     private var times: [CheckInTime]
 
-    private let maxTimes = 12
+    private let maxTimes = 6
 
     var body: some View {
         VStack(spacing: 20) {
@@ -112,7 +113,7 @@ private struct CheckInTimesStep: View {
                 Text("When should we remind you?")
                     .font(.title2.weight(.bold))
                     .multilineTextAlignment(.center)
-                Text("Pick at least one time a day. Fewer is better: one daily check-in, as part of your routine, works best.")
+                Text("Pick a time of day to look at your For Laters. Fewer is better: one a day, as part of your routine, works best. Later you can give each category its own schedule in Settings.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
             }
@@ -187,7 +188,7 @@ private struct HowToStep: View {
         Card(systemImage: "checkmark.circle", title: "Tap the check",
              message: "Tap the check button to save your For Later."),
         Card(systemImage: "bell", title: "Get reminded",
-             message: "At your check-in time, you'll get a reminder to look at your For Laters. Mark them Done to clear your desk."),
+             message: "Each category reminds you at its own times, naming one thing to do. Mark items Done to clear your desk. Anything left too long expires to the archive."),
     ]
 
     var body: some View {

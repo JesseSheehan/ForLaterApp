@@ -14,6 +14,8 @@ struct AnalysisResult {
     /// For events: when it happens, as found in the screenshot.
     var dueDate: Date?
     var dueHasTime = false
+    /// What to do with it: review, complete or check in.
+    var nextStep: NextStep?
     var engine: AnalysisEngine = .none
 }
 
@@ -58,6 +60,9 @@ struct ScreenshotSummary {
 
     @Guide(description: "If the event shows a start time, that time as 24-hour HH:mm. Empty otherwise.")
     var eventTime: String
+
+    @Guide(description: "The next step. 'complete' for a clear task to do, like buying, booking, applying, cooking or watching. 'checkIn' for something to follow up on later, like a sale, a release, an order or someone's reply. 'review' for something to look over and decide about, like an idea, an article or inspiration.", .anyOf(["review", "complete", "checkIn"]))
+    var nextStep: String
 }
 
 /// What Vision finds in a screenshot before the language model sees it.
@@ -162,6 +167,7 @@ enum ScreenshotAnalyzer {
             result.dueDate = due.date
             result.dueHasTime = due.hasTime
         }
+        if let step = NextStep(rawValue: summary.nextStep), step != .other { result.nextStep = step }
     }
 
     /// The first date in the text that hasn't passed, and whether it included a time.
@@ -197,6 +203,9 @@ enum ScreenshotAnalyzer {
             item.dueDate = due
             item.dueHasTime = result.dueHasTime
             item.dueOptionRaw = DueOption.custom.rawValue
+        }
+        if let step = result.nextStep, overwrite || item.nextStepRaw.isEmpty {
+            item.nextStep = step
         }
         if result.engine != .none {
             item.analysisEngineRaw = result.engine.rawValue

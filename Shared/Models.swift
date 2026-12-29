@@ -46,6 +46,20 @@ final class ForLaterItem {
     var sourceRaw: String = ""
     /// The app or site, like "YouTube", "Instagram" or "nytimes.com". Empty if none.
     var sourceName: String = ""
+    /// How often it comes back after Done (see `Recurrence`). Empty means never.
+    var recurrenceRaw: String = ""
+    /// A recurring item waiting for its next cycle is off the desk until this time.
+    var hiddenUntil: Date?
+    /// What to do with it (see `NextStep`), and the user's own words for "Other".
+    var nextStepRaw: String = ""
+    var nextStepCustom: String = ""
+    /// Set when it expired to the archive instead of being marked Done.
+    var expiredAt: Date?
+    /// Where the expiry clock counts from, if not `createdAt` (after reviving,
+    /// or for items that existed when expiry was added).
+    var expiryStart: Date?
+    /// An archived record of one completion of a recurring item.
+    var isCompletionLog: Bool = false
 
     init(title: String = "", screenshot: Data? = nil, link: String = "") {
         self.title = title
@@ -58,23 +72,70 @@ final class ForLaterItem {
     /// Done items live in the archive.
     var isCompleted: Bool { completedAt != nil }
 
+    /// Category (the default), its own date and time, or none. Older daily
+    /// and weekly reminders read as the category's schedule.
     var reminderKind: ReminderKind {
-        get { ReminderKind(rawValue: reminderKindRaw) ?? (slotMinutes != nil ? .daily : .custom) }
+        get {
+            switch reminderKindRaw {
+            case ReminderKind.custom.rawValue: .custom
+            case ReminderKind.none.rawValue: .none
+            default: .category
+            }
+        }
         set { reminderKindRaw = newValue.rawValue }
     }
 
-    /// Waiting on the desk: its reminder time has come and it wants reminders.
-    func isWaiting(at now: Date = Date()) -> Bool {
-        completedAt == nil && reminderKind != .none && remindAt <= now
+    var recurrence: Recurrence {
+        get { Recurrence(rawValue: recurrenceRaw) ?? .never }
+        set { recurrenceRaw = newValue == .never ? "" : newValue.rawValue }
     }
 
-    /// "Reminder Nov 14, 6:00 PM", "Weekly check-in, Sun 10:00 AM" or "No reminder".
+    var isRecurring: Bool { recurrence != .never }
+
+    var nextStep: NextStep {
+        get { NextStep(rawValue: nextStepRaw) ?? .review }
+        set { nextStepRaw = newValue.rawValue }
+    }
+
+    /// "Review", "Check in" or the user's own words.
+    var nextStepLabel: String {
+        let custom = nextStepCustom.trimmingCharacters(in: .whitespacesAndNewlines)
+        return nextStep == .other && !custom.isEmpty ? custom : nextStep.label
+    }
+
+    /// On the desk now: not done, and not a recurring item waiting for its next cycle.
+    func isOnDesk(at now: Date = Date()) -> Bool {
+        completedAt == nil && (hiddenUntil.map { $0 <= now } ?? true)
+    }
+
+    /// On the desk and included in reminders.
+    func isWaiting(at now: Date = Date()) -> Bool {
+        isOnDesk(at: now) && reminderKind != .none
+    }
+
+    /// "Reminders: Weekdays at 10:00 AM", "Reminder Nov 14, 6:00 PM" or "No reminders".
     var reminderLabel: String {
         switch reminderKind {
-        case .none: "No reminder"
-        case .weekly: "Weekly check-in, \(remindAt.formatted(.dateTime.weekday(.abbreviated).hour().minute()))"
-        case .daily, .custom: "Reminder \(remindAt.formatted(date: .abbreviated, time: .shortened))"
+        case .none: "No reminders"
+        case .custom: "Reminder \(remindAt.formatted(date: .abbreviated, time: .shortened))"
+        case .category: category.map { "Reminders: \($0.schedule.summary)" } ?? "Reminders with its category"
         }
+    }
+
+    /// When it expires to the archive, or nil if it doesn't. `defaultDays` is
+    /// the app's setting (0 = never); the category can override it. Recurring
+    /// items never expire. Items with a due date last at least 2 days past it.
+    func expiryDate(defaultDays: Int) -> Date? {
+        guard !isRecurring, completedAt == nil else { return nil }
+        let override = category?.expiryDays ?? ExpiryOption.useDefault.rawValue
+        let days = override == ExpiryOption.useDefault.rawValue ? defaultDays : override
+        guard days > 0 else { return nil }
+        let start = max(expiryStart ?? createdAt, createdAt)
+        var date = start.addingTimeInterval(Double(days) * 86_400)
+        if let deadline = dueDeadline {
+            date = max(date, deadline.addingTimeInterval(2 * 86_400))
+        }
+        return date
     }
 
     /// The moment the item becomes overdue: the due time, or the end of the due day.
@@ -157,9 +218,13 @@ final class ForLaterCategory {
     /// so they keep working after the user renames them. Empty for user-made ones.
     var builtInKey: String = ""
     var sortOrder: Int = 0
-    /// The reminder new items in this category start with (see `ReminderKind`).
-    /// Empty means a daily check-in, like before.
+    /// No longer used (replaced by `scheduleRaw`); kept so older data still loads.
     var defaultReminderRaw: String = ""
+    /// When this category reminds you, as JSON (see `ReviewSchedule`). Empty
+    /// until set, which reads as every day at 6 PM.
+    var scheduleRaw: String = ""
+    /// Days until items here expire: -1 = the app's default, 0 = never.
+    var expiryDays: Int = -1
     /// Adding an item here updates the Today summary, when the user picked
     /// "certain categories" for that.
     var triggersSummary: Bool = false
@@ -190,19 +255,30 @@ final class ForLaterCategory {
         return stableID
     }
 
-    var defaultReminder: ReminderKind {
-        get { ReminderKind(rawValue: defaultReminderRaw) ?? .daily }
-        set { defaultReminderRaw = newValue == .daily ? "" : newValue.rawValue }
+    var schedule: ReviewSchedule {
+        get {
+            guard let data = scheduleRaw.data(using: .utf8),
+                  let schedule = try? JSONDecoder().decode(ReviewSchedule.self, from: data) else { return .newCategoryDefault }
+            return schedule
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                scheduleRaw = String(decoding: data, as: UTF8.self)
+            }
+        }
+    }
+
+    var expiry: ExpiryOption {
+        get { ExpiryOption(rawValue: expiryDays) ?? .useDefault }
+        set { expiryDays = newValue.rawValue }
     }
 }
 
 /// How an item reminds you.
 enum ReminderKind: String, CaseIterable, Identifiable {
-    /// At one of the daily check-in times (the default).
-    case daily
-    /// Only at the weekly check-in, for things that don't need a daily nudge, like recipes.
-    case weekly
-    /// At an exact date and time.
+    /// With its category's schedule (the default).
+    case category
+    /// Its own notification at an exact date and time, and with its category too.
     case custom
     /// Never. It just waits on the desk.
     case none
@@ -211,15 +287,15 @@ enum ReminderKind: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .daily: "Daily check-in"
-        case .weekly: "Weekly check-in"
-        case .custom: "Custom date and time"
-        case .none: "No reminder"
+        case .category: "With its category"
+        case .custom: "Also at a set time"
+        case .none: "No reminders"
         }
     }
 }
 
-/// One of the user's daily "look at your For Laters" times (1 to 12 of them).
+/// One of the user's times for the optional all-categories check-in.
+/// (Before category schedules, these were everyone's reminder times.)
 @Model
 final class CheckInTime {
     var hour: Int = 18
@@ -268,7 +344,7 @@ final class AppSettings {
     /// The city from the last location check, like "Austin, TX".
     var locationCity: String = ""
 
-    // Weekly check-in
+    // Weekly check-in (replaced by category schedules; read once when moving over)
     /// Days of the week for the weekly check-in, as Calendar weekdays
     /// (1 = Sunday ... 7 = Saturday), comma separated. Sunday by default.
     var weeklyDaysRaw: String = "1"
@@ -294,6 +370,14 @@ final class AppSettings {
     /// Calendar identifiers to read, comma separated. Empty means all calendars.
     var summaryCalendarIDsRaw: String = ""
 
+    // Reminders
+    /// An extra notification at the check-in times covering every category. Off by default.
+    var globalCheckInEnabled: Bool = false
+    /// Days until items expire to the archive; 0 = never. 3 weeks by default.
+    var defaultExpiryDays: Int = 21
+    /// Bumped when existing data has been moved to category schedules.
+    var reminderMigrationVersion: Int = 0
+
     static let summaryInstructionsLimit = 1000
 
     init(hometown: String = "") {
@@ -312,30 +396,10 @@ final class AppSettings {
         return hometown.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// From the old weekly check-in; only read when moving to category schedules.
     var weeklyDays: Set<Int> {
         get { Set(weeklyDaysRaw.split(separator: ",").compactMap { Int($0) }.filter { (1...7).contains($0) }) }
         set { weeklyDaysRaw = newValue.sorted().map(String.init).joined(separator: ",") }
-    }
-
-    /// The next weekly check-in after `date`.
-    func nextWeeklyCheckIn(after date: Date = Date()) -> Date {
-        let calendar = Calendar.current
-        let days = weeklyDays.isEmpty ? [1] : weeklyDays
-        let candidates = days.compactMap { weekday in
-            calendar.nextDate(after: date,
-                              matching: DateComponents(hour: weeklyMinutes / 60, minute: weeklyMinutes % 60, weekday: weekday),
-                              matchingPolicy: .nextTime)
-        }
-        return candidates.min() ?? date.addingTimeInterval(7 * 86_400)
-    }
-
-    /// "Sun 10:00 AM" or "Sun & Wed 10:00 AM".
-    var weeklyLabel: String {
-        let symbols = Calendar.current.shortWeekdaySymbols
-        let days = weeklyDays.sorted().map { symbols[$0 - 1] }.joined(separator: " & ")
-        let time = Calendar.current.date(from: DateComponents(hour: weeklyMinutes / 60, minute: weeklyMinutes % 60))?
-            .formatted(date: .omitted, time: .shortened) ?? ""
-        return days.isEmpty ? time : "\(days) \(time)"
     }
 
     var summaryCustomTimes: [Int] {

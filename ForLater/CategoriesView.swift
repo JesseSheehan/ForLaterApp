@@ -21,9 +21,10 @@ struct CategoriesView: View {
                         CategoryDetailView(category: category, otherNames: categories.filter { $0 !== category }.map(\.name))
                     } label: {
                         HStack {
-                            Text(category.name)
-                            if category.defaultReminder != .daily {
-                                Image(systemName: category.defaultReminder == .none ? "bell.slash" : "calendar.badge.clock")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(category.name)
+                                Label(category.schedule.summary,
+                                      systemImage: category.schedule.frequency == .none ? "bell.slash" : "bell")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -34,7 +35,7 @@ struct CategoriesView: View {
                                     .foregroundStyle(.secondary)
                                     .accessibilityLabel("Can't be renamed or deleted")
                             } else {
-                                Text("\(category.items?.filter { $0.completedAt == nil }.count ?? 0)")
+                                Text("\(category.items?.filter { $0.isOnDesk() }.count ?? 0)")
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -44,7 +45,7 @@ struct CategoriesView: View {
                 .onMove(perform: move)
                 .onDelete(perform: delete)
             } footer: {
-                Text("Drag to change the order of the tabs on your desk. Tap a category to rename it or set its default reminder. Deleting a category moves its items to Other.")
+                Text("Drag to change the order of the tabs on your desk. Tap a category to rename it, or to set when it reminds you and when its items expire. Deleting a category moves its items to Other.")
             }
 
             Section {
@@ -109,7 +110,7 @@ struct CategoriesView: View {
     }
 }
 
-/// One category: its name and the reminder new items in it start with.
+/// One category: its name, when it reminds you, and when its items expire.
 private struct CategoryDetailView: View {
     @Environment(\.modelContext) private var context
     @Bindable var category: ForLaterCategory
@@ -117,7 +118,7 @@ private struct CategoryDetailView: View {
     let otherNames: [String]
 
     @State private var nameDraft = ""
-    @State private var weeklyLabel = ""
+    @State private var defaultExpiryLabel = ""
 
     private var nameProblem: String? {
         let name = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -144,30 +145,27 @@ private struct CategoryDetailView: View {
                 }
             }
 
+            ScheduleEditor(schedule: $category.schedule)
+
             Section {
-                Picker("New items", selection: $category.defaultReminderRaw) {
-                    Text(ReminderKind.daily.label).tag("")
-                    Text(ReminderKind.weekly.label).tag(ReminderKind.weekly.rawValue)
-                    Text(ReminderKind.none.label).tag(ReminderKind.none.rawValue)
+                Picker("Items expire after", selection: $category.expiry) {
+                    Text("App default (\(defaultExpiryLabel))").tag(ExpiryOption.useDefault)
+                    ForEach(ExpiryOption.appChoices) { option in
+                        Text(option.label).tag(option)
+                    }
                 }
             } header: {
-                Text("Default reminder")
+                Text("Expiry")
             } footer: {
-                switch category.defaultReminder {
-                case .weekly:
-                    Text("New items here are only mentioned at your weekly check-in (\(weeklyLabel)). You can still change it on each item.")
-                case .none:
-                    Text("New items here never send a notification. They wait on your desk and show in your Today summary.")
-                default:
-                    Text("New items here are mentioned at your daily check-ins. Weekly suits things like recipes.")
-                }
+                Text("Items still here after this move to the archive, marked Expired, so your desk doesn't fill up. Repeating items never expire. Change the app default in Settings.")
             }
         }
         .navigationTitle(category.name)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             nameDraft = category.name
-            weeklyLabel = DataStore.settings(in: context).weeklyLabel
+            let days = DataStore.settings(in: context).defaultExpiryDays
+            defaultExpiryLabel = (ExpiryOption(rawValue: days) ?? .threeWeeks).label.lowercased()
         }
         .onDisappear {
             saveName()

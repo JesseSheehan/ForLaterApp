@@ -104,8 +104,13 @@ enum TodaySummarizer {
         var triggers: [Date] = []
 
         if settings.summaryAtCheckIns {
-            let times = (try? context.fetch(FetchDescriptor<CheckInTime>())) ?? []
-            triggers += times.compactMap { mostRecent(minutesAfterMidnight: $0.minutesAfterMidnight, before: now) }
+            // This tab's category reminders, or every category's for All.
+            let categories = category.map { [$0] } ?? ((try? context.fetch(FetchDescriptor<ForLaterCategory>())) ?? [])
+            triggers += categories.compactMap { $0.schedule.mostRecent(atOrBefore: now) }
+            if settings.globalCheckInEnabled {
+                let times = (try? context.fetch(FetchDescriptor<CheckInTime>())) ?? []
+                triggers += times.compactMap { mostRecent(minutesAfterMidnight: $0.minutesAfterMidnight, before: now) }
+            }
         }
         if settings.summaryAtCustomTimes {
             triggers += settings.summaryCustomTimes.compactMap { mostRecent(minutesAfterMidnight: $0, before: now) }

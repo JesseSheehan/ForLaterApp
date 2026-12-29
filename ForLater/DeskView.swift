@@ -54,7 +54,13 @@ struct DeskView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @Query(filter: #Predicate<ForLaterItem> { $0.completedAt == nil })
-    private var openItems: [ForLaterItem]
+    private var undoneItems: [ForLaterItem]
+
+    /// On the desk: recurring items waiting for their next cycle are left out.
+    private var openItems: [ForLaterItem] {
+        let now = Date()
+        return undoneItems.filter { $0.isOnDesk(at: now) }
+    }
 
     @Query(sort: \ForLaterCategory.sortOrder) private var categories: [ForLaterCategory]
 
@@ -80,9 +86,10 @@ struct DeskView: View {
 
     /// Changes whenever something that affects notifications changes.
     private var scheduleSignature: [String] {
-        openItems.map { "\($0.persistentModelID.hashValue):\($0.remindAt.timeIntervalSince1970):\($0.title):\($0.reminderKindRaw)" }
+        undoneItems.map { "\($0.persistentModelID.hashValue):\($0.remindAt.timeIntervalSince1970):\($0.title):\($0.reminderKindRaw):\($0.recurrenceRaw):\($0.hiddenUntil?.timeIntervalSince1970 ?? 0):\($0.nextStepRaw):\($0.category?.name ?? "")" }
             + checkInTimes.map { "\($0.hour):\($0.minute)" }
-            + allSettings.map { "weekly:\($0.weeklyDaysRaw):\($0.weeklyMinutes)" }
+            + categories.map { "\($0.name):\($0.scheduleRaw)" }
+            + allSettings.map { "global:\($0.globalCheckInEnabled)" }
     }
 
     private var visibleItems: [ForLaterItem] {
@@ -193,6 +200,7 @@ struct DeskView: View {
         }
         .task {
             DataStore.seedIfNeeded(context)
+            Reminders.expireStale(in: context)
             Archive.applyScreenshotRetention(in: context)
             await LocationProvider.refreshIfEnabled(in: context)
             await ScreenshotAnalyzer.processPending(in: context)
@@ -201,6 +209,7 @@ struct DeskView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
+                Reminders.expireStale(in: context)
                 Archive.applyScreenshotRetention(in: context)
                 Task {
                     await LocationProvider.refreshIfEnabled(in: context)
@@ -319,7 +328,7 @@ struct DeskView: View {
 
     private func archive(_ item: ForLaterItem) {
         withAnimation {
-            Archive.archive(item, in: context)
+            Reminders.complete(item, in: context)
         }
     }
 }
@@ -559,12 +568,22 @@ private struct DeskCard: View {
             Spacer(minLength: 0)
 
             VStack(alignment: .leading, spacing: 4) {
+                if !item.nextStepRaw.isEmpty {
+                    Label("Next step: \(item.nextStepLabel)", systemImage: item.nextStep.systemImage)
+                        .foregroundStyle(.tint)
+                        .lineLimit(1)
+                }
                 if let due = item.dueLabel {
                     Label("Due \(due)", systemImage: "calendar")
                         .foregroundStyle(item.isOverdue(at: now) ? Color.red : Color.secondary)
                 }
                 Label(item.reminderLabel, systemImage: item.reminderKind == .none ? "bell.slash" : "bell")
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if item.isRecurring {
+                    Label("Repeats \(item.recurrence.label.lowercased())", systemImage: "repeat")
+                        .foregroundStyle(.secondary)
+                }
                 if item.needsAnalysis {
                     Label("Waiting for AI…", systemImage: "sparkles")
                         .foregroundStyle(.secondary)
@@ -664,13 +683,22 @@ private struct DeskRow: View {
                     if let category = item.category {
                         Text(category.name)
                     }
+                    if !item.nextStepRaw.isEmpty {
+                        Text(item.nextStepLabel)
+                            .foregroundStyle(.tint)
+                            .lineLimit(1)
+                    }
                     if let due = item.dueLabel {
                         Text("Due \(due)")
                             .foregroundStyle(item.isOverdue(at: now) ? Color.red : Color.secondary)
                     } else if item.reminderKind == .none {
-                        Text("No reminder")
-                    } else {
+                        Text("No reminders")
+                    } else if item.reminderKind == .custom {
                         Text(item.remindAt.formatted(date: .abbreviated, time: .shortened))
+                    }
+                    if item.isRecurring {
+                        Image(systemName: "repeat")
+                            .accessibilityLabel("Repeats \(item.recurrence.label.lowercased())")
                     }
                     if item.isRevived {
                         Text("Revived").foregroundStyle(Color.purple)

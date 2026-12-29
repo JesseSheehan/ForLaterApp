@@ -117,12 +117,45 @@ enum ReminderSentences {
             }
             // The group phrase was written for every open item in the category,
             // which may be more than are due now. It's general, so it still fits.
-            let allInCategory = (first.category?.items ?? members).filter { $0.completedAt == nil && $0.reminderKind != .none }
+            let allInCategory = (first.category?.items ?? members).filter { $0.isWaiting() }
             return cache[groupKey(category: name, items: allInCategory)]
                 ?? cache[groupKey(category: name, items: members)]
                 ?? plainPhrase(category: name, count: members.count)
         }
         return listSentence(phrases)
+    }
+
+    /// A category's notification: one item, plus how many others are waiting.
+    /// "You need to buy ROAR tickets, and 7 other items in Events."
+    static func categoryBody(featured: ForLaterItem, others: Int, categoryName: String) -> String {
+        let phrase = phrase(for: featured)
+        switch others {
+        case ..<1: return "You need to \(phrase)."
+        case 1: return "You need to \(phrase), and 1 other item in \(categoryName)."
+        default: return "You need to \(phrase), and \(others) other items in \(categoryName)."
+        }
+    }
+
+    /// One item's own notification: "You need to review the ROAR poster."
+    static func itemBody(_ item: ForLaterItem) -> String {
+        "You need to \(phrase(for: item))."
+    }
+
+    /// Built from the next step: "review the ROAR poster", "check in on …",
+    /// the user's own words, or for "Complete this task" the AI's action phrase.
+    private static func phrase(for item: ForLaterItem) -> String {
+        let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let action = isCurrent(item) ? item.reminderSentence : plainPhrase(for: item)
+        guard !title.isEmpty, !item.nextStepRaw.isEmpty else { return action }
+        switch item.nextStep {
+        case .complete: return action
+        case .review: return startsWithVerb(title) ? plainPhrase(for: item) : "review \(title)"
+        case .checkIn: return "check in on \(title)"
+        case .other:
+            let custom = item.nextStepCustom.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !custom.isEmpty else { return action }
+            return custom.prefix(1).lowercased() + custom.dropFirst() + ": " + title
+        }
     }
 
     /// Up to 3 phrases, and about two lines of a notification, then "and more".
@@ -151,12 +184,17 @@ enum ReminderSentences {
     private static func plainPhrase(for item: ForLaterItem) -> String {
         let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return "check a For Later" }
-        let verbs = ["watch", "read", "buy", "apply", "visit", "make", "cook", "try", "listen", "call", "book", "order", "get", "go"]
-        let firstWord = title.split(separator: " ").first.map { $0.lowercased() } ?? ""
-        if verbs.contains(firstWord) {
+        if startsWithVerb(title) {
             return title.prefix(1).lowercased() + title.dropFirst()
         }
         return "check out \(title)"
+    }
+
+    /// Titles like "Watch … on YouTube" or "Buy …" already say what to do.
+    private static func startsWithVerb(_ title: String) -> Bool {
+        let verbs = ["watch", "read", "buy", "apply", "visit", "make", "cook", "try", "listen", "call", "book", "order", "get", "go", "pay", "renew", "review", "check"]
+        let firstWord = title.split(separator: " ").first.map { $0.lowercased() } ?? ""
+        return verbs.contains(firstWord)
     }
 
     private static func plainPhrase(category: String, count: Int) -> String {

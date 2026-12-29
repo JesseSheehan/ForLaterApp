@@ -17,7 +17,7 @@ struct SettingsView: View {
     @Query(filter: #Predicate<ForLaterItem> { $0.completedAt != nil })
     private var archivedItems: [ForLaterItem]
 
-    private let maxTimes = 12
+    private let maxTimes = 6
 
     var body: some View {
         NavigationStack {
@@ -55,7 +55,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Notifications")
                 } footer: {
-                    Text("You're only notified at a check-in time when something on your desk is waiting.")
+                    Text("Each category reminds you on its own schedule, set in Categories below, and only when something in it is waiting.")
                 }
 
                 Section {
@@ -77,23 +77,12 @@ struct SettingsView: View {
                     Text("Items you mark Done go to the archive, where you can revive them. Screenshots of archived items are deleted after the time you choose; the item itself stays.")
                 }
 
-                Section {
-                    ForEach(checkInTimes) { time in
-                        DatePicker("Check-in", selection: binding(for: time), displayedComponents: .hourAndMinute)
-                    }
-                    .onDelete(perform: deleteTimes)
-                    .deleteDisabled(checkInTimes.count <= 1)
-
-                    Button("Add a time", systemImage: "plus", action: addTime)
-                        .disabled(checkInTimes.count >= maxTimes)
-                } header: {
-                    Text("Daily check-in times")
-                } footer: {
-                    Text("Fewer is better. One check-in a day, as part of your routine, works best. You can have up to \(maxTimes).")
+                if let settings {
+                    ExpirySection(settings: settings)
                 }
 
                 if let settings {
-                    WeeklyCheckInSection(settings: settings)
+                    GlobalCheckInSection(settings: settings, checkInTimes: checkInTimes, maxTimes: maxTimes)
                 }
 
                 Section {
@@ -107,7 +96,7 @@ struct SettingsView: View {
                         }
                     }
                 } footer: {
-                    Text("Reorder, rename, add or delete categories. The order here is the order of the tabs on your desk.")
+                    Text("Set when each category reminds you and when its items expire. You can also reorder, rename, add or delete them; the order here is the order of the tabs on your desk.")
                 }
             }
             .navigationTitle("Settings")
@@ -125,33 +114,6 @@ struct SettingsView: View {
                     settings = DataStore.settings(in: context)
                 }
             }
-        }
-    }
-
-    private func binding(for time: CheckInTime) -> Binding<Date> {
-        Binding(
-            get: {
-                Calendar.current.date(from: DateComponents(hour: time.hour, minute: time.minute)) ?? Date()
-            },
-            set: { newValue in
-                let parts = Calendar.current.dateComponents([.hour, .minute], from: newValue)
-                time.hour = parts.hour ?? time.hour
-                time.minute = parts.minute ?? time.minute
-            }
-        )
-    }
-
-    private func addTime() {
-        guard checkInTimes.count < maxTimes else { return }
-        // Default to an hour after the latest time, capped at 9 PM.
-        let latest = checkInTimes.last?.hour ?? 17
-        context.insert(CheckInTime(hour: min(latest + 1, 21), minute: 0))
-    }
-
-    private func deleteTimes(at offsets: IndexSet) {
-        guard checkInTimes.count - offsets.count >= 1 else { return }
-        for index in offsets {
-            context.delete(checkInTimes[index])
         }
     }
 
@@ -209,60 +171,80 @@ private struct NotificationStatusRow: View {
     }
 }
 
-/// The weekly check-in: one or two days a week, for items that don't need a
-/// daily nudge (like recipes). Items or categories opt in to it.
-private struct WeeklyCheckInSection: View {
+/// The optional all-categories check-in: an extra notification at these times
+/// covering everything on the desk. Off by default.
+private struct GlobalCheckInSection: View {
+    @Environment(\.modelContext) private var context
+    @Bindable var settings: AppSettings
+    let checkInTimes: [CheckInTime]
+    let maxTimes: Int
+
+    var body: some View {
+        Section {
+            Toggle("All-categories check-in", isOn: $settings.globalCheckInEnabled)
+            if settings.globalCheckInEnabled {
+                ForEach(checkInTimes) { time in
+                    DatePicker("Time", selection: binding(for: time), displayedComponents: .hourAndMinute)
+                }
+                .onDelete(perform: deleteTimes)
+                .deleteDisabled(checkInTimes.count <= 1)
+
+                Button("Add a time", systemImage: "plus", action: addTime)
+                    .disabled(checkInTimes.count >= maxTimes)
+            }
+        } header: {
+            Text("Check-in")
+        } footer: {
+            Text("An extra notification about everything on your desk, on top of each category's reminders. Off by default, since fewer reminders tend to work better.")
+        }
+    }
+
+    private func binding(for time: CheckInTime) -> Binding<Date> {
+        Binding(
+            get: {
+                Calendar.current.date(from: DateComponents(hour: time.hour, minute: time.minute)) ?? Date()
+            },
+            set: { newValue in
+                let parts = Calendar.current.dateComponents([.hour, .minute], from: newValue)
+                time.hour = parts.hour ?? time.hour
+                time.minute = parts.minute ?? time.minute
+            }
+        )
+    }
+
+    private func addTime() {
+        guard checkInTimes.count < maxTimes else { return }
+        let latest = checkInTimes.last?.hour ?? 17
+        context.insert(CheckInTime(hour: min(latest + 1, 21), minute: 0))
+    }
+
+    private func deleteTimes(at offsets: IndexSet) {
+        guard checkInTimes.count - offsets.count >= 1 else { return }
+        for index in offsets {
+            context.delete(checkInTimes[index])
+        }
+    }
+}
+
+/// How long items stay on the desk before they expire to the archive.
+private struct ExpirySection: View {
+    @Environment(\.modelContext) private var context
     @Bindable var settings: AppSettings
 
     var body: some View {
         Section {
-            HStack(spacing: 6) {
-                ForEach(1...7, id: \.self) { weekday in
-                    let isOn = settings.weeklyDays.contains(weekday)
-                    Button {
-                        toggle(weekday)
-                    } label: {
-                        Text(Calendar.current.veryShortWeekdaySymbols[weekday - 1])
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 34)
-                            .background(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(Color(.tertiarySystemFill)), in: Circle())
-                            .foregroundStyle(isOn ? Color.white : Color.primary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Calendar.current.weekdaySymbols[weekday - 1])
-                    .accessibilityAddTraits(isOn ? .isSelected : [])
+            Picker("Items expire after", selection: $settings.defaultExpiryDays) {
+                ForEach(ExpiryOption.appChoices) { option in
+                    Text(option.label).tag(option.rawValue)
                 }
             }
-            .padding(.vertical, 4)
-
-            DatePicker("Time", selection: timeBinding, displayedComponents: .hourAndMinute)
-        } header: {
-            Text("Weekly check-in")
-        } footer: {
-            Text("For things that don't need a daily nudge, like recipes. Choose Weekly check-in as an item's reminder, or make it a category's default in Categories. Once or twice a week works best.")
-        }
-    }
-
-    private func toggle(_ weekday: Int) {
-        var days = settings.weeklyDays
-        if days.contains(weekday) {
-            guard days.count > 1 else { return }  // at least one day
-            days.remove(weekday)
-        } else {
-            days.insert(weekday)
-        }
-        settings.weeklyDays = days
-    }
-
-    private var timeBinding: Binding<Date> {
-        Binding(
-            get: {
-                Calendar.current.date(from: DateComponents(hour: settings.weeklyMinutes / 60, minute: settings.weeklyMinutes % 60)) ?? Date()
-            },
-            set: { newValue in
-                let parts = Calendar.current.dateComponents([.hour, .minute], from: newValue)
-                settings.weeklyMinutes = (parts.hour ?? 10) * 60 + (parts.minute ?? 0)
+            .onChange(of: settings.defaultExpiryDays) { _, _ in
+                Reminders.expireStale(in: context)
             }
-        )
+        } header: {
+            Text("Expiry")
+        } footer: {
+            Text("Items still on your desk after this move to the archive, marked Expired, so old things don't pile up. Items with a due date stay until 2 days after it. Repeating items never expire. Each category can have its own length.")
+        }
     }
 }

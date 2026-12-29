@@ -91,7 +91,7 @@ private struct TodaySettingsForm: View {
 
     private var updateSection: some View {
         Section {
-            Toggle("At check-in times", isOn: $settings.summaryAtCheckIns)
+            Toggle("At reminder times", isOn: $settings.summaryAtCheckIns)
 
             Toggle("At custom times", isOn: $settings.summaryAtCustomTimes)
             if settings.summaryAtCustomTimes {

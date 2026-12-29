@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-/// Everything marked Done. Revive brings an item back to the desk (in purple);
+/// Everything marked Done or expired, with a filter. Revive brings an item back to the desk (in purple);
 /// Delete removes it for good, screenshot and all.
 struct ArchiveView: View {
     @Environment(\.modelContext) private var context
@@ -13,24 +13,37 @@ struct ArchiveView: View {
     @State private var pendingDelete: ForLaterItem?
     @State private var viewing: ForLaterItem?
     @State private var sparkleID: UUID?
+    @State private var filter: ArchiveFilter = .all
+
+    private var shown: [ForLaterItem] {
+        switch filter {
+        case .all: archived
+        case .done: archived.filter { $0.expiredAt == nil }
+        case .expired: archived.filter { $0.expiredAt != nil }
+        }
+    }
 
     var body: some View {
         Group {
-            if archived.isEmpty {
+            if shown.isEmpty {
                 ContentUnavailableView(
-                    "Nothing archived yet",
-                    systemImage: "archivebox",
-                    description: Text("Items you mark Done land here.")
+                    filter == .expired ? "Nothing expired" : "Nothing archived yet",
+                    systemImage: filter == .expired ? "hourglass" : "archivebox",
+                    description: Text(filter == .expired
+                                      ? "Items left on your desk too long land here, so you can revive them if they still matter."
+                                      : "Items you mark Done land here.")
                 )
             } else {
                 List {
-                    ForEach(archived) { item in
+                    ForEach(shown) { item in
                         ArchiveRow(item: item, onRevive: { revive(item) })
                             .contentShape(Rectangle())
                             .onTapGesture { viewing = item }
                             .swipeActions(edge: .leading) {
-                                Button("Revive", systemImage: "arrow.uturn.backward") { revive(item) }
-                                    .tint(.purple)
+                                if !item.isCompletionLog {
+                                    Button("Revive", systemImage: "arrow.uturn.backward") { revive(item) }
+                                        .tint(.purple)
+                                }
                             }
                             .swipeActions(edge: .trailing) {
                                 Button("Delete", systemImage: "trash") { pendingDelete = item }
@@ -47,6 +60,16 @@ struct ArchiveView: View {
             }
         }
         .navigationTitle("Archive")
+        .safeAreaInset(edge: .top) {
+            Picker("Show", selection: $filter) {
+                ForEach(ArchiveFilter.allCases) { filter in
+                    Text(filter.label).tag(filter)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.bottom, 6)
+        }
         .sheet(item: $viewing) { item in
             ItemDetailView(item: item)
         }
@@ -72,6 +95,18 @@ struct ArchiveView: View {
         Task {
             try? await Task.sleep(for: .seconds(2))
             if sparkleID == id { sparkleID = nil }
+        }
+    }
+}
+
+private enum ArchiveFilter: String, CaseIterable, Identifiable {
+    case all, done, expired
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .all: "All"
+        case .done: "Done"
+        case .expired: "Expired"
         }
     }
 }
@@ -102,9 +137,18 @@ private struct ArchiveRow: View {
                     .font(.headline)
                     .lineLimit(2)
                 HStack(spacing: 6) {
+                    if item.expiredAt != nil {
+                        Text("Expired")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(.orange)
+                    }
                     if let category = item.category { Text(category.name) }
                     if let completedAt = item.completedAt {
-                        Text("Archived \(completedAt.formatted(date: .abbreviated, time: .omitted))")
+                        Text("\(item.isCompletionLog ? "Done" : "Archived") \(completedAt.formatted(date: .abbreviated, time: .omitted))")
+                    }
+                    if item.isCompletionLog {
+                        Image(systemName: "repeat")
+                            .accessibilityLabel("Repeating item")
                     }
                 }
                 .font(.caption)
@@ -113,10 +157,12 @@ private struct ArchiveRow: View {
 
             Spacer(minLength: 0)
 
-            Button("Revive", action: onRevive)
-                .buttonStyle(.bordered)
-                .tint(.purple)
-                .controlSize(.small)
+            if !item.isCompletionLog {
+                Button("Revive", action: onRevive)
+                    .buttonStyle(.bordered)
+                    .tint(.purple)
+                    .controlSize(.small)
+            }
         }
     }
 }

@@ -53,6 +53,7 @@ enum DataStore {
             context.insert(CheckInTime(hour: 18, minute: 0))
         }
         try? context.save()
+        Reminders.migrateIfNeeded(in: context)
     }
 
     /// The user's settings, created the first time they're needed.

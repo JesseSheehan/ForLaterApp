@@ -18,10 +18,13 @@ enum Archive {
     @MainActor
     static func revive(_ item: ForLaterItem, in context: ModelContext) {
         item.completedAt = nil
+        item.expiredAt = nil
+        item.hiddenUntil = nil
         item.isRevived = true
         item.revivedAt = Date()
-        // If its reminder time has passed, move it to the next time it comes around.
-        Reminders.moveForwardIfPassed(item, in: context)
+        // A fresh expiry clock, and a passed reminder goes back to the category's schedule.
+        item.expiryStart = Date()
+        Reminders.moveForwardIfPassed(item)
         try? context.save()
     }
 

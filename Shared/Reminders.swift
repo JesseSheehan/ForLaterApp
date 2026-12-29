@@ -1,52 +1,133 @@
 import Foundation
 import SwiftData
 
-/// Sets an item's reminder from a reminder kind, so the card, the archive and
-/// the category defaults all work the same way.
+/// Item reminders, recurring items, expiry, and moving older data over to
+/// category schedules.
 enum Reminders {
 
-    /// Daily: at `slot` (minutes after midnight), or the first check-in time.
-    /// Weekly: the next weekly check-in. Custom: keeps a future time, otherwise
-    /// an hour from now. None: no reminder at all.
+    /// Sets how an item reminds you. Custom keeps a future time, otherwise an
+    /// hour from now.
     @MainActor
-    static func apply(_ kind: ReminderKind, slot: Int? = nil, to item: ForLaterItem, in context: ModelContext, now: Date = Date()) {
+    static func apply(_ kind: ReminderKind, to item: ForLaterItem, now: Date = Date()) {
         item.reminderKind = kind
-        switch kind {
-        case .daily:
-            let minutes = slot ?? item.slotMinutes ?? firstCheckInMinutes(in: context) ?? 18 * 60
-            item.slotMinutes = minutes
-            item.remindAt = CheckInTime.nextOccurrence(minutesAfterMidnight: minutes, after: now)
-        case .weekly:
-            item.slotMinutes = nil
-            item.remindAt = DataStore.settings(in: context).nextWeeklyCheckIn(after: now)
-        case .custom:
-            item.slotMinutes = nil
-            if item.remindAt < now {
-                item.remindAt = now.addingTimeInterval(3_600)
+        item.slotMinutes = nil
+        if kind == .custom, item.remindAt < now {
+            item.remindAt = now.addingTimeInterval(3_600)
+        }
+    }
+
+    /// A custom reminder that has already passed goes back to the category's
+    /// schedule. Used when reviving an item from the archive.
+    @MainActor
+    static func moveForwardIfPassed(_ item: ForLaterItem, now: Date = Date()) {
+        if item.reminderKind == .custom, item.remindAt < now {
+            item.reminderKind = .category
+        }
+    }
+
+    // MARK: Done
+
+    /// Done: a recurring item logs the completion in the archive and comes
+    /// back at its next cycle; anything else goes to the archive.
+    @MainActor
+    static func complete(_ item: ForLaterItem, in context: ModelContext, now: Date = Date()) {
+        guard item.isRecurring, let next = item.recurrence.next(after: now) else {
+            Archive.archive(item, in: context)
+            return
+        }
+        let log = ForLaterItem(title: item.title, link: item.link)
+        log.notes = item.notes
+        log.category = item.category
+        log.createdAt = item.createdAt
+        log.completedAt = now
+        log.isCompletionLog = true
+        log.sourceRaw = item.sourceRaw
+        log.sourceName = item.sourceName
+        context.insert(log)
+
+        item.hiddenUntil = next
+        // Its own reminder moves forward by the same cycle.
+        if item.reminderKind == .custom {
+            var remind = item.remindAt
+            while remind <= now, let moved = item.recurrence.next(after: remind) { remind = moved }
+            item.remindAt = remind
+        }
+        if let due = item.dueDate, let moved = item.recurrence.next(after: due) {
+            item.dueDate = moved
+        }
+        try? context.save()
+    }
+
+    // MARK: Expiry
+
+    /// Moves items past their expiry date to the archive, marked Expired.
+    /// Runs when the app opens.
+    @MainActor
+    static func expireStale(in context: ModelContext, now: Date = Date()) {
+        let defaultDays = DataStore.settings(in: context).defaultExpiryDays
+        let open = (try? context.fetch(FetchDescriptor<ForLaterItem>(predicate: #Predicate { $0.completedAt == nil }))) ?? []
+        var changed = false
+        for item in open where !item.isStarter {
+            if let expires = item.expiryDate(defaultDays: defaultDays), expires <= now {
+                item.completedAt = now
+                item.expiredAt = now
+                changed = true
             }
-        case .none:
-            item.slotMinutes = nil
         }
+        if changed { try? context.save() }
     }
 
-    /// Moves a reminder that has already passed to the next time it comes around.
-    /// Used when reviving an item from the archive.
+    // MARK: Moving older data over
+
+    /// Once: gives every category a schedule made from the old check-in times
+    /// (weekly-default categories get the old weekly check-in, no-reminder ones
+    /// get none), moves items to their category's schedule, and gives existing
+    /// items a fresh expiry clock from today.
     @MainActor
-    static func moveForwardIfPassed(_ item: ForLaterItem, in context: ModelContext, now: Date = Date()) {
-        guard item.remindAt < now else { return }
-        switch item.reminderKind {
-        case .daily, .custom:
-            apply(.daily, slot: item.slotMinutes, to: item, in: context, now: now)
-        case .weekly:
-            apply(.weekly, to: item, in: context, now: now)
-        case .none:
-            break
+    static func migrateIfNeeded(in context: ModelContext, now: Date = Date()) {
+        let settings = DataStore.settings(in: context)
+        guard settings.reminderMigrationVersion < 1 else { return }
+
+        let times = ((try? context.fetch(FetchDescriptor<CheckInTime>())) ?? []).map(\.minutesAfterMidnight).sorted()
+        let categories = (try? context.fetch(FetchDescriptor<ForLaterCategory>())) ?? []
+        for category in categories where category.scheduleRaw.isEmpty {
+            switch category.defaultReminderRaw {
+            case "weekly":
+                var schedule = ReviewSchedule(frequency: .weekly, times: [settings.weeklyMinutes])
+                schedule.weekdays = settings.weeklyDays.isEmpty ? [1] : settings.weeklyDays
+                category.schedule = schedule
+            case "none":
+                category.schedule = .none
+            default:
+                category.schedule = .daily(times: times)
+            }
         }
+
+        let items = (try? context.fetch(FetchDescriptor<ForLaterItem>())) ?? []
+        for item in items {
+            switch item.reminderKindRaw {
+            case "custom", "none":
+                break
+            case "":
+                // Very old items: a custom time if one was set and is still ahead.
+                item.reminderKindRaw = (item.slotMinutes == nil && item.remindAt > now ? ReminderKind.custom : .category).rawValue
+            default:
+                item.reminderKindRaw = ReminderKind.category.rawValue
+            }
+            if item.completedAt == nil { item.expiryStart = now }
+        }
+
+        settings.reminderMigrationVersion = 1
+        try? context.save()
     }
 
+    /// Onboarding: the times picked become every category's daily schedule.
     @MainActor
-    static func firstCheckInMinutes(in context: ModelContext) -> Int? {
-        let descriptor = FetchDescriptor<CheckInTime>(sortBy: [SortDescriptor(\.hour), SortDescriptor(\.minute)])
-        return (try? context.fetch(descriptor))?.first?.minutesAfterMidnight
+    static func applyOnboardingTimes(in context: ModelContext) {
+        let times = ((try? context.fetch(FetchDescriptor<CheckInTime>())) ?? []).map(\.minutesAfterMidnight).sorted()
+        for category in (try? context.fetch(FetchDescriptor<ForLaterCategory>())) ?? [] {
+            category.schedule = .daily(times: times)
+        }
+        try? context.save()
     }
 }
