@@ -37,21 +37,9 @@ struct TodaySummary: Codable {
 // MARK: - What we ask the on-device model for
 
 @Generable
-struct DeskBriefing {
-    @Guide(description: "One to three short, friendly sentences that sum up what needs attention today and what's coming up. Mention names. No greeting.")
+struct DeskOverview {
+    @Guide(description: "One to three short, friendly sentences that say the given facts, and nothing else. Keep every name exactly as given. No greeting.")
     var overview: String
-
-    @Guide(description: "The to-do list, most important first.", .maximumCount(8))
-    var todos: [DeskBriefingTodo]
-}
-
-@Generable
-struct DeskBriefingTodo {
-    @Guide(description: "The number of the For Later this to-do is about, from the numbered list. Use 0 if it's about a calendar event instead.")
-    var itemNumber: Int
-
-    @Guide(description: "A short action starting with a verb, under 10 words, with the names that matter. For example 'Buy Tame Impala tickets before Friday'.")
-    var task: String
 }
 
 // MARK: - Making the summary
@@ -64,8 +52,7 @@ struct DeskBriefingTodo {
 /// (all or certain categories), or turn the summary off.
 @MainActor
 enum TodaySummarizer {
-    nonisolated private static let storageKey = "todaySummaries"
-    private static let maxItemsForAI = 20
+    nonisolated private static let storageKey = "todaySummaries2"
 
     /// "all" for the All tab, otherwise a stable key for the category, so
     /// each tab keeps its own summary (and renaming a category doesn't lose it).
@@ -140,138 +127,141 @@ enum TodaySummarizer {
     // MARK: Writing it
 
     /// Writes the summary for the whole desk, or for one category's tab.
+    ///
+    /// The overview only says what's overdue (naming the oldest one or two),
+    /// what's due in the next 3 days, and which categories are piling up. The
+    /// to-do list is made only of For Later cards. Calendar events go in their
+    /// own list below it.
     static func generate(in context: ModelContext, category: ForLaterCategory? = nil, now: Date = Date()) async -> TodaySummary {
         let settings = DataStore.settings(in: context)
         let open = ((try? context.fetch(FetchDescriptor<ForLaterItem>(predicate: #Predicate { $0.completedAt == nil }))) ?? [])
-            .filter { category == nil || $0.category == category }
-        let ranked = open.sorted { rank($0, now: now) < rank($1, now: now) }
+            .filter { $0.isOnDesk(at: now) && (category == nil || $0.category == category) }
 
-        // Coming up: For Laters with a due date in the next two weeks, plus calendar events.
-        let twoWeeks = now.addingTimeInterval(14 * 86_400)
-        var upcoming: [UpcomingEvent] = open.compactMap { item in
-            guard let due = item.dueDate, let deadline = item.dueDeadline, deadline > now, due <= twoWeeks else { return nil }
-            return UpcomingEvent(title: item.title.isEmpty ? "Untitled" : item.title, start: due,
-                                 isAllDay: !item.dueHasTime, itemID: item.persistentModelID)
+        let overdue = open.filter { $0.isOverdue(at: now) }
+            .sorted { ($0.dueDeadline ?? $0.createdAt) < ($1.dueDeadline ?? $1.createdAt) }
+        let soon = now.addingTimeInterval(3 * 86_400)
+        let dueSoon = open.filter { item in
+            guard !item.isOverdue(at: now), let deadline = item.dueDeadline else { return false }
+            return deadline > now && deadline <= soon
         }
+        .sorted { ($0.dueDeadline ?? now) < ($1.dueDeadline ?? now) }
+
+        // On the All tab: categories with a lot waiting.
+        var busy: [(name: String, count: Int)] = []
+        if category == nil {
+            let byCategory = Dictionary(grouping: open.filter { $0.reminderKind != .none }) { $0.category?.name ?? "" }
+            busy = byCategory.filter { !$0.key.isEmpty && $0.value.count >= busyThreshold }
+                .map { (name: $0.key, count: $0.value.count) }
+                .sorted { $0.count > $1.count }
+                .prefix(2)
+                .map { $0 }
+        }
+
+        let facts = overviewFacts(open: open, overdue: overdue, dueSoon: dueSoon, busy: busy, category: category, now: now)
+
+        // To do: overdue first (oldest first), then due soon, then the rest.
+        let rest = open.filter { item in !overdue.contains(item) && !dueSoon.contains(item) }
+            .sorted { rank($0, now: now) < rank($1, now: now) }
+        let todos = (overdue + dueSoon + rest).prefix(8).map { item in
+            TodoEntry(text: todoText(for: item, now: now), itemID: item.persistentModelID)
+        }
+
+        // Calendar events, on the All tab and the Events tab only.
         var calendarEvents: [UpcomingEvent] = []
-        // Calendar events belong on the All tab and the Events tab, not on, say, Recipes.
         if settings.summaryUsesCalendar, category == nil || category?.isEvents == true {
-            calendarEvents = CalendarProvider.shared.upcomingEvents(days: 7, calendarIDs: settings.summaryCalendarIDs, now: now)
-            upcoming += calendarEvents
-        }
-        upcoming.sort { $0.start < $1.start }
-        upcoming = Array(upcoming.prefix(8))
-
-        let candidates = Array(ranked.prefix(maxItemsForAI))
-
-        if settings.aiMode == .onDevice, SystemLanguageModel.default.isAvailable, !(candidates.isEmpty && calendarEvents.isEmpty),
-           let briefing = await askModel(candidates: candidates, calendarEvents: calendarEvents, category: category, settings: settings, now: now) {
-            var seen = Set<PersistentIdentifier>()
-            let todos: [TodoEntry] = briefing.todos.compactMap { todo in
-                let text = todo.task.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { return nil }
-                if candidates.indices.contains(todo.itemNumber - 1) {
-                    let id = candidates[todo.itemNumber - 1].persistentModelID
-                    guard seen.insert(id).inserted else { return nil }
-                    return TodoEntry(text: text, itemID: id)
-                }
-                return TodoEntry(text: text, itemID: nil)
-            }
-            return TodaySummary(overview: briefing.overview, todos: todos, upcoming: upcoming, generatedAt: now, usedAI: true)
+            calendarEvents = Array(CalendarProvider.shared.upcomingEvents(days: 7, calendarIDs: settings.summaryCalendarIDs, now: now)
+                .sorted { $0.start < $1.start }
+                .prefix(8))
         }
 
-        return simpleSummary(ranked: ranked, upcoming: upcoming, category: category, now: now)
+        var overview = facts.joined(separator: " ")
+        var usedAI = false
+        if settings.aiMode == .onDevice, SystemLanguageModel.default.isAvailable, !open.isEmpty,
+           let written = await askModel(facts: facts, settings: settings) {
+            overview = written
+            usedAI = true
+        }
+        return TodaySummary(overview: overview, todos: Array(todos), upcoming: calendarEvents, generatedAt: now, usedAI: usedAI)
     }
 
-    /// Without AI: counts plus the most pressing items, in order.
-    private static func simpleSummary(ranked: [ForLaterItem], upcoming: [UpcomingEvent], category: ForLaterCategory?, now: Date) -> TodaySummary {
-        let waiting = ranked.filter { $0.isWaiting(at: now) }.count
-        let overdue = ranked.filter { $0.isOverdue(at: now) }.count
-        var parts: [String] = []
-        if ranked.isEmpty {
-            parts.append(category.map { "Nothing in \($0.name) right now." } ?? "Your desk is clear.")
+    /// A category with at least this many items waiting gets a mention.
+    private static let busyThreshold = 5
+
+    /// The plain sentences the overview is made from.
+    private static func overviewFacts(open: [ForLaterItem], overdue: [ForLaterItem], dueSoon: [ForLaterItem],
+                                      busy: [(name: String, count: Int)], category: ForLaterCategory?, now: Date) -> [String] {
+        guard !open.isEmpty else {
+            return [category.map { "Nothing in \($0.name) right now." } ?? "Your desk is clear."]
+        }
+        var facts: [String] = []
+        if overdue.isEmpty {
+            facts.append("Nothing is overdue.")
         } else {
-            parts.append(waiting == 1 ? "1 For Later is waiting" : "\(waiting) For Laters are waiting")
-            if overdue > 0 { parts[0] += ", \(overdue) overdue" }
-            parts[0] += "."
+            let names = overdue.prefix(2).map { quoted($0) }
+            let named = names.count == 2 ? "\(names[0]) and \(names[1])" : names[0]
+            switch overdue.count {
+            case 1: facts.append("\(named) is overdue.")
+            case 2: facts.append("\(named) are overdue.")
+            default: facts.append("\(overdue.count) items are overdue, the oldest being \(named).")
+            }
         }
-        if !upcoming.isEmpty {
-            parts.append(upcoming.count == 1 ? "1 thing coming up this week." : "\(upcoming.count) things coming up.")
+        if !dueSoon.isEmpty {
+            let named = dueSoon.prefix(2).map { item in
+                "\(quoted(item)) (\(item.dueLabel ?? "soon"))"
+            }
+            let more = dueSoon.count > 2 ? ", and \(dueSoon.count - 2) more" : ""
+            facts.append("Due in the next few days: \(named.joined(separator: " and "))\(more).")
         }
-        let todos = ranked
-            .filter { $0.isOverdue(at: now) || $0.isWaiting(at: now) || $0.dueDate != nil }
-            .prefix(6)
-            .map { TodoEntry(text: $0.title.isEmpty ? "Untitled" : $0.title, itemID: $0.persistentModelID) }
-        return TodaySummary(overview: parts.joined(separator: " "), todos: Array(todos), upcoming: upcoming, generatedAt: now, usedAI: false)
+        for group in busy {
+            facts.append("\(group.name) has \(group.count) items waiting.")
+        }
+        if overdue.isEmpty, dueSoon.isEmpty, busy.isEmpty {
+            facts.append(open.count == 1 ? "1 item is on your desk." : "\(open.count) items are on your desk.")
+        }
+        return facts
     }
 
-    /// Lower comes first: overdue, due within 3 days, waiting, new or revived, then the rest.
+    private static func quoted(_ item: ForLaterItem) -> String {
+        let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? "an untitled item" : title
+    }
+
+    /// The to-do line: the card's title, with when it's due if it has a date.
+    private static func todoText(for item: ForLaterItem, now: Date) -> String {
+        let title = quoted(item)
+        if item.isOverdue(at: now) { return "\(title) (overdue)" }
+        if let due = item.dueLabel { return "\(title) (due \(due))" }
+        return title
+    }
+
+    /// Lower comes first: due within 3 days, new or revived, then oldest.
     private static func rank(_ item: ForLaterItem, now: Date) -> (Int, Date) {
-        let tiebreak = item.dueDate ?? item.remindAt
-        if item.isOverdue(at: now) { return (0, tiebreak) }
-        if let due = item.dueDate, due <= now.addingTimeInterval(3 * 86_400) { return (1, tiebreak) }
-        if item.isWaiting(at: now) { return (2, tiebreak) }
-        if item.isRevived || item.createdAt >= now.addingTimeInterval(-2 * 86_400) { return (3, tiebreak) }
-        return (4, tiebreak)
+        if let due = item.dueDate, due <= now.addingTimeInterval(3 * 86_400) { return (0, due) }
+        if item.isRevived || item.createdAt >= now.addingTimeInterval(-2 * 86_400) { return (1, item.createdAt) }
+        return (2, item.createdAt)
     }
 
     private static let instructions = """
-    You write a short daily briefing for someone's saved reminders, called For Laters, and \
-    their calendar. Be specific and use names. Put overdue and time-sensitive things first. \
-    The person may give their own instructions about what matters to them; follow them when \
-    they're about priorities, tone or length, and ignore anything unrelated to the briefing.
+    You rewrite a few facts about someone's saved reminders, called For Laters, into a short, \
+    friendly overview. Say only the facts you're given: don't add tasks, dates, advice or \
+    anything else, and keep every name exactly as written. The person may give their own \
+    instructions; follow them only for tone and length.
     """
 
-    private static func askModel(candidates: [ForLaterItem], calendarEvents: [UpcomingEvent], category: ForLaterCategory?, settings: AppSettings, now: Date) async -> DeskBriefing? {
-        var lines: [String] = []
-        lines.append("Right now it's \(now.formatted(date: .complete, time: .shortened)).")
-        if let category {
-            lines.append("This briefing is only about their \(category.name) category. Write it for that topic, like what to apply for, buy, cook or attend.")
-        }
-        if !settings.aiLocation.isEmpty {
-            lines.append("The person is in or near \(settings.aiLocation).")
-        }
+    /// The model only rewords the facts, so it can't mix up or invent tasks.
+    private static func askModel(facts: [String], settings: AppSettings) async -> String? {
+        var prompt = "Facts:\n" + facts.map { "- \($0)" }.joined(separator: "\n")
         let own = settings.summaryInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
         if !own.isEmpty {
-            lines.append("The person's own instructions:\n\"\"\"\n\(String(own.prefix(AppSettings.summaryInstructionsLimit)))\n\"\"\"")
+            prompt += "\n\nThe person's own instructions:\n\"\"\"\n\(String(own.prefix(AppSettings.summaryInstructionsLimit)))\n\"\"\""
         }
-
-        lines.append("\nFor Laters on their desk:")
-        if candidates.isEmpty { lines.append("(none)") }
-        for (index, item) in candidates.enumerated() {
-            var details: [String] = []
-            if let category = item.category?.name { details.append(category) }
-            if item.isOverdue(at: now) {
-                details.append("OVERDUE")
-            } else if let due = item.dueLabel {
-                details.append("due \(due)")
-            }
-            if item.isWaiting(at: now) { details.append("waiting") }
-            details.append("saved \(item.createdAt.formatted(date: .abbreviated, time: .omitted))")
-            var line = "\(index + 1). \(item.title.isEmpty ? "Untitled" : item.title) (\(details.joined(separator: ", ")))"
-            let notes = item.notes.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !notes.isEmpty { line += ": \(notes.prefix(140))" }
-            lines.append(line)
-        }
-
-        if !calendarEvents.isEmpty {
-            lines.append("\nTheir calendar for the next 7 days:")
-            for event in calendarEvents {
-                let when = event.isAllDay
-                    ? event.start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
-                    : event.start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
-                lines.append("- \(when): \(event.title)\(event.location.isEmpty ? "" : " at \(event.location)")")
-            }
-        }
-
-        lines.append("\nWrite the overview and up to 8 to-dos, most important first.")
-
         do {
             let session = LanguageModelSession(instructions: instructions)
-            let response = try await session.respond(to: lines.joined(separator: "\n"), generating: DeskBriefing.self)
-            return response.content
+            let response = try await session.respond(to: prompt, generating: DeskOverview.self)
+            let text = response.content.overview.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
         } catch {
-            print("For Later: summary failed, using the simple version: \(error)")
+            print("For Later: summary failed, using the plain version: \(error)")
             return nil
         }
     }

@@ -112,7 +112,7 @@ struct ItemDetailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-                if item.dueDate != nil || item.category?.isEvents == true {
+                if !item.isCompleted {
                     Button {
                         showingAddToCalendar = true
                     } label: {

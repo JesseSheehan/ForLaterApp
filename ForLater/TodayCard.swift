@@ -62,7 +62,7 @@ struct TodayCard: View {
 
                 if !summary.upcoming.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Coming up")
+                        Text("On your calendar")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
                         ForEach(summary.upcoming) { event in
