@@ -29,27 +29,22 @@ enum Reminders {
 
     /// Done: a recurring item logs the completion in the archive and comes
     /// back at its next cycle; anything else goes to the archive.
-    /// With an `undoManager`, shaking the phone (or Cmd+Z) puts it back
-    /// exactly as it was.
+    /// Returns a closure that puts it back exactly as it was (for undo).
     @MainActor
-    static func complete(_ item: ForLaterItem, in context: ModelContext, undoManager: UndoManager? = nil, now: Date = Date()) {
+    @discardableResult
+    static func complete(_ item: ForLaterItem, in context: ModelContext, now: Date = Date()) -> () -> Void {
         let before = Snapshot(item)
         var log: ForLaterItem?
-        defer {
-            if let undoManager {
-                undoManager.registerUndo(withTarget: item) { [log] item in
-                    MainActor.assumeIsolated {
-                        before.restore(item)
-                        if let log { context.delete(log) }
-                        try? context.save()
-                    }
-                }
-                undoManager.setActionName("Done")
+        func undo() -> () -> Void {
+            { [log] in
+                before.restore(item)
+                if let log { context.delete(log) }
+                try? context.save()
             }
         }
         guard item.isRecurring, let next = item.recurrence.next(after: now) else {
             Archive.archive(item, in: context)
-            return
+            return undo()
         }
         let completion = ForLaterItem(title: item.title, link: item.link)
         completion.notes = item.notes
@@ -73,6 +68,7 @@ enum Reminders {
             item.dueDate = moved
         }
         try? context.save()
+        return undo()
     }
 
     /// What Done changes, so it can be undone.

@@ -52,8 +52,8 @@ private enum DeskSheet: Identifiable {
 struct DeskView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
-    /// The window's undo manager: shake to undo, or Cmd+Z with a keyboard.
-    @Environment(\.undoManager) private var undoManager
+    @State private var doneUndo = DoneUndo.shared
+    @State private var confirmingShakeUndo = false
 
     @Query(filter: #Predicate<ForLaterItem> { $0.completedAt == nil })
     private var undoneItems: [ForLaterItem]
@@ -200,6 +200,31 @@ struct DeskView: View {
                 ConfettiView()
             }
         }
+        .overlay(alignment: .bottom) {
+            if let title = doneUndo.bannerTitle, sheet == nil {
+                UndoBanner(title: title) {
+                    withAnimation { doneUndo.undo() }
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: doneUndo.bannerTitle)
+        .onReceive(NotificationCenter.default.publisher(for: .deviceDidShake)) { _ in
+            if doneUndo.canUndo { confirmingShakeUndo = true }
+        }
+        .alert("Undo Done?", isPresented: $confirmingShakeUndo) {
+            Button("Undo") { withAnimation { doneUndo.undo() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("\(doneUndo.actionTitle) goes back on your desk.")
+        }
+        .background {
+            // Cmd+Z with a keyboard.
+            Button("Undo") { withAnimation { doneUndo.undo() } }
+                .keyboardShortcut("z", modifiers: .command)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
         .task {
             DataStore.seedIfNeeded(context)
             Reminders.expireStale(in: context)
@@ -330,7 +355,8 @@ struct DeskView: View {
 
     private func archive(_ item: ForLaterItem) {
         withAnimation {
-            Reminders.complete(item, in: context, undoManager: undoManager)
+            let undo = Reminders.complete(item, in: context)
+            DoneUndo.shared.register(title: item.title.isEmpty ? "Untitled" : item.title, undo: undo)
         }
     }
 }
