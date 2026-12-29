@@ -60,6 +60,10 @@ final class ForLaterItem {
     var expiryStart: Date?
     /// An archived record of one completion of a recurring item.
     var isCompletionLog: Bool = false
+    /// Waiting to be added to the calendar (set on the card, done by the app).
+    var addToCalendar: Bool = false
+    /// Set once its event has been added to the calendar.
+    var calendarEventID: String = ""
 
     init(title: String = "", screenshot: Data? = nil, link: String = "") {
         self.title = title

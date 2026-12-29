@@ -116,8 +116,9 @@ struct ItemDetailView: View {
                     Button {
                         showingAddToCalendar = true
                     } label: {
-                        Label(addedToCalendar ? "Added to Calendar" : "Add to Calendar",
-                              systemImage: addedToCalendar ? "checkmark.circle" : "calendar.badge.plus")
+                        let added = addedToCalendar || !item.calendarEventID.isEmpty
+                        Label(added ? "Added to Calendar" : "Add to Calendar",
+                              systemImage: added ? "checkmark.circle" : "calendar.badge.plus")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)

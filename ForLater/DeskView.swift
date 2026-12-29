@@ -231,6 +231,7 @@ struct DeskView: View {
             Archive.applyScreenshotRetention(in: context)
             await LocationProvider.refreshIfEnabled(in: context)
             await ScreenshotAnalyzer.processPending(in: context)
+            await CalendarEvents.addPending(in: context)
             await NotificationScheduler.reschedule(in: context)
             await refreshSummary()
         }
@@ -241,6 +242,7 @@ struct DeskView: View {
                 Task {
                     await LocationProvider.refreshIfEnabled(in: context)
                     await ScreenshotAnalyzer.processPending(in: context)
+                    await CalendarEvents.addPending(in: context)
                     await NotificationScheduler.reschedule(in: context)
                     await refreshSummary()
                 }

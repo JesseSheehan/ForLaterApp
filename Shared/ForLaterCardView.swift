@@ -141,6 +141,23 @@ struct ForLaterCardView: View {
                 }
             }
 
+            if isNew || !item.calendarEventID.isEmpty {
+                Section {
+                    if item.calendarEventID.isEmpty {
+                        Toggle(isOn: $item.addToCalendar) {
+                            Label("Add to Calendar", systemImage: "calendar.badge.plus")
+                        }
+                    } else {
+                        Label("Added to your calendar", systemImage: "checkmark.circle")
+                            .foregroundStyle(.secondary)
+                    }
+                } footer: {
+                    if item.addToCalendar {
+                        Text(calendarFooter)
+                    }
+                }
+            }
+
             Section {
                 Picker("Remind me", selection: reminderKindBinding) {
                     ForEach(ReminderKind.allCases) { kind in
@@ -208,6 +225,13 @@ struct ForLaterCardView: View {
                 Button {
                     if item.nextStepRaw.isEmpty, !item.needsAnalysis, !isAnalyzing { item.nextStep = .review }
                     try? context.save()
+                    UserDefaults(suiteName: AppIdentifiers.appGroup)?.set(item.addToCalendar, forKey: Self.calendarDefaultKey)
+                    // In the app, add the event now. From the share sheet, the
+                    // app adds it next time it opens (after the AI fills in the date).
+                    if allowsPhotoPicking, item.addToCalendar {
+                        let item = item, context = context
+                        Task { await CalendarEvents.addAutomatically(item, in: context) }
+                    }
                     onDone()
                 } label: {
                     Image(systemName: "checkmark")
@@ -219,6 +243,9 @@ struct ForLaterCardView: View {
         .onAppear {
             let settings = DataStore.settings(in: context)
             aiMode = settings.aiMode
+            if isNew, item.calendarEventID.isEmpty {
+                item.addToCalendar = UserDefaults(suiteName: AppIdentifiers.appGroup)?.bool(forKey: Self.calendarDefaultKey) ?? false
+            }
         }
         .onChange(of: photoSelection) { _, selection in
             guard let selection else { return }
@@ -334,6 +361,22 @@ struct ForLaterCardView: View {
             context: AnalysisContext(in: context, categories: categories)
         )
         ScreenshotAnalyzer.apply(result, to: item, categories: categories, overwrite: true)
+    }
+
+    /// Remembers whether the last new card had Add to Calendar on.
+    private static let calendarDefaultKey = "addNewItemsToCalendar"
+
+    private var calendarFooter: String {
+        let when: String
+        if let due = item.dueLabel {
+            when = "on its due date (\(due))"
+        } else if item.reminderKind == .custom {
+            when = "at its reminder time"
+        } else {
+            when = "at the next whole hour, since it has no due date"
+        }
+        let whereFrom = allowsPhotoPicking ? "when you save" : "the next time you open For Later"
+        return "An event is added to your default calendar \(whereFrom), \(when). Change the default calendar in the iPhone's Settings > Apps > Calendar."
     }
 
     private var reminderKindBinding: Binding<ReminderKind> {
