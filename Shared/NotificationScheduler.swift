@@ -105,6 +105,7 @@ enum NotificationScheduler {
 
     /// The items still on the desk at a future moment: not waiting for a
     /// recurring cycle, saved by then, and not expired by then.
+    @MainActor
     private static func active(_ items: [ForLaterItem], at date: Date, defaultExpiry: Int) -> [ForLaterItem] {
         items.filter { item in
             item.isOnDesk(at: date)
@@ -113,6 +114,7 @@ enum NotificationScheduler {
         }
     }
 
+    @MainActor
     private static func content(for moment: Moment, items: [ForLaterItem], defaultExpiry: Int) -> UNMutableNotificationContent? {
         let content = UNMutableNotificationContent()
         content.sound = .default
@@ -150,6 +152,7 @@ enum NotificationScheduler {
 
     /// An overdue item if there is one, otherwise a random one. The choice is
     /// seeded by the moment, so it stays the same if notifications are rebuilt.
+    @MainActor
     private static func pick(from items: [ForLaterItem], at date: Date) -> ForLaterItem? {
         guard !items.isEmpty else { return nil }
         let overdue = items.filter { $0.isOverdue(at: date) }
@@ -158,6 +161,7 @@ enum NotificationScheduler {
         return pool[abs(seed) % pool.count]
     }
 
+    @MainActor
     private static func rank(_ item: ForLaterItem, at date: Date) -> Int {
         item.isOverdue(at: date) ? 0 : 1
     }
