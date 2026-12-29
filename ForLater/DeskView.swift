@@ -640,6 +640,12 @@ private struct DeskCard: View {
         .offset(y: isLeaving && !reduceMotion ? -900 : 0)
         .opacity(isLeaving ? 0 : 1)
         .allowsHitTesting(!isLeaving)
+        // Undo brings the item back: the card may still be in its flown-away state.
+        .onChange(of: item.completedAt == nil && item.hiddenUntil == nil) { _, isBack in
+            if isBack, isLeaving {
+                withAnimation(.snappy) { isLeaving = false }
+            }
+        }
     }
 }
 
