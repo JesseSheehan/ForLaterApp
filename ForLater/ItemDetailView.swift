@@ -6,6 +6,7 @@ import SwiftData
 struct ItemDetailView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.undoManager) private var undoManager
     @Bindable var item: ForLaterItem
     @State private var isEditing = false
     @State private var showingAddToCalendar = false
@@ -133,7 +134,7 @@ struct ItemDetailView: View {
 
                 if !item.isCompleted {
                     Button {
-                        Reminders.complete(item, in: context)
+                        Reminders.complete(item, in: context, undoManager: undoManager)
                         dismiss()
                     } label: {
                         Label("Done", systemImage: "checkmark")

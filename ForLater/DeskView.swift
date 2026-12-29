@@ -52,6 +52,8 @@ private enum DeskSheet: Identifiable {
 struct DeskView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
+    /// The window's undo manager: shake to undo, or Cmd+Z with a keyboard.
+    @Environment(\.undoManager) private var undoManager
 
     @Query(filter: #Predicate<ForLaterItem> { $0.completedAt == nil })
     private var undoneItems: [ForLaterItem]
@@ -328,7 +330,7 @@ struct DeskView: View {
 
     private func archive(_ item: ForLaterItem) {
         withAnimation {
-            Reminders.complete(item, in: context)
+            Reminders.complete(item, in: context, undoManager: undoManager)
         }
     }
 }

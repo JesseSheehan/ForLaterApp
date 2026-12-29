@@ -29,21 +29,38 @@ enum Reminders {
 
     /// Done: a recurring item logs the completion in the archive and comes
     /// back at its next cycle; anything else goes to the archive.
+    /// With an `undoManager`, shaking the phone (or Cmd+Z) puts it back
+    /// exactly as it was.
     @MainActor
-    static func complete(_ item: ForLaterItem, in context: ModelContext, now: Date = Date()) {
+    static func complete(_ item: ForLaterItem, in context: ModelContext, undoManager: UndoManager? = nil, now: Date = Date()) {
+        let before = Snapshot(item)
+        var log: ForLaterItem?
+        defer {
+            if let undoManager {
+                undoManager.registerUndo(withTarget: item) { [log] item in
+                    MainActor.assumeIsolated {
+                        before.restore(item)
+                        if let log { context.delete(log) }
+                        try? context.save()
+                    }
+                }
+                undoManager.setActionName("Done")
+            }
+        }
         guard item.isRecurring, let next = item.recurrence.next(after: now) else {
             Archive.archive(item, in: context)
             return
         }
-        let log = ForLaterItem(title: item.title, link: item.link)
-        log.notes = item.notes
-        log.category = item.category
-        log.createdAt = item.createdAt
-        log.completedAt = now
-        log.isCompletionLog = true
-        log.sourceRaw = item.sourceRaw
-        log.sourceName = item.sourceName
-        context.insert(log)
+        let completion = ForLaterItem(title: item.title, link: item.link)
+        completion.notes = item.notes
+        completion.category = item.category
+        completion.createdAt = item.createdAt
+        completion.completedAt = now
+        completion.isCompletionLog = true
+        completion.sourceRaw = item.sourceRaw
+        completion.sourceName = item.sourceName
+        context.insert(completion)
+        log = completion
 
         item.hiddenUntil = next
         // Its own reminder moves forward by the same cycle.
@@ -56,6 +73,31 @@ enum Reminders {
             item.dueDate = moved
         }
         try? context.save()
+    }
+
+    /// What Done changes, so it can be undone.
+    private struct Snapshot {
+        let completedAt: Date?
+        let hiddenUntil: Date?
+        let remindAt: Date
+        let dueDate: Date?
+        let screenshot: Data?
+
+        init(_ item: ForLaterItem) {
+            completedAt = item.completedAt
+            hiddenUntil = item.hiddenUntil
+            remindAt = item.remindAt
+            dueDate = item.dueDate
+            screenshot = item.screenshot
+        }
+
+        func restore(_ item: ForLaterItem) {
+            item.completedAt = completedAt
+            item.hiddenUntil = hiddenUntil
+            item.remindAt = remindAt
+            item.dueDate = dueDate
+            if item.screenshot == nil { item.screenshot = screenshot }
+        }
     }
 
     // MARK: Expiry
