@@ -227,6 +227,7 @@ struct DeskView: View {
         }
         .task {
             DataStore.seedIfNeeded(context)
+            DataStore.removeDuplicates(in: context)
             Reminders.expireStale(in: context)
             Archive.applyScreenshotRetention(in: context)
             await LocationProvider.refreshIfEnabled(in: context)

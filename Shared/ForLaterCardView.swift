@@ -12,6 +12,8 @@ struct ForLaterCardView: View {
     var allowsPhotoPicking: Bool = false
     /// A brand-new item (not editing one already saved).
     var isNew: Bool = false
+    /// Run the AI as soon as the card opens (the Mac, after dropping in a screenshot or link).
+    var runsAIOnAppear: Bool = false
     var onCancel: (() -> Void)?
     var onDone: () -> Void
 
@@ -203,9 +205,7 @@ struct ForLaterCardView: View {
 
             Section("Link") {
                 TextField("Link", text: $item.link)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                    .urlFieldStyle()
             }
 
             Section("Notes") {
@@ -214,7 +214,13 @@ struct ForLaterCardView: View {
             }
         }
         .navigationTitle("For Later")
-        .navigationBarTitleDisplayMode(.inline)
+        .formStyle(.grouped)
+        .inlineNavigationTitle()
+        .task {
+            if runsAIOnAppear, aiMode != .manual, item.screenshot != nil || !item.link.isEmpty {
+                await runAI()
+            }
+        }
         .toolbar {
             if let onCancel {
                 ToolbarItem(placement: .cancellationAction) {
@@ -335,12 +341,12 @@ struct ForLaterCardView: View {
         return item.sharedText.trimmingCharacters(in: .whitespacesAndNewlines).count < 40
     }
 
-    private var screenshotImage: UIImage? {
-        item.screenshot.flatMap { UIImage(data: $0) }
+    private var screenshotImage: PlatformImage? {
+        item.screenshot.flatMap { PlatformImage(data: $0) }
     }
 
-    private func imageView(_ image: UIImage) -> some View {
-        Image(uiImage: image)
+    private func imageView(_ image: PlatformImage) -> some View {
+        Image(platformImage: image)
             .resizable()
             .scaledToFit()
             .frame(maxHeight: 220)

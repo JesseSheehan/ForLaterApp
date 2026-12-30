@@ -98,7 +98,7 @@ private struct OverdueShake: ViewModifier {
 
     private static func isFullyOnScreen(_ frame: CGRect) -> Bool {
         guard frame.width > 0, frame.height > 0 else { return false }
-        let screen = UIScreen.main.bounds.insetBy(dx: -1, dy: -1)
+        let screen = platformScreenBounds.insetBy(dx: -1, dy: -1)
         return screen.contains(frame)
     }
 }

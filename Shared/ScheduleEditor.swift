@@ -157,7 +157,7 @@ struct WeekdayCircles: View {
                     Text(Calendar.current.veryShortWeekdaySymbols[weekday - 1])
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 34)
-                        .background(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(Color(.tertiarySystemFill)), in: Circle())
+                        .background(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.subtleFill), in: Circle())
                         .foregroundStyle(isOn ? Color.white : Color.primary)
                 }
                 .buttonStyle(.plain)

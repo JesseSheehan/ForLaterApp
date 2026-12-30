@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
-import UIKit
+import ImageIO
+import UniformTypeIdentifiers
 import Vision
 import FoundationModels
 
@@ -345,18 +346,20 @@ enum ScreenshotAnalyzer {
 
     /// A smaller copy of the image for the model, so it fits the context window.
     private static func modelImage(from data: Data) -> CGImage? {
-        guard let image = UIImage(data: data) else { return nil }
-        let maxSide: CGFloat = 1024
-        let longest = max(image.size.width, image.size.height)
-        guard longest > maxSide else { return image.cgImage }
-        let scale = maxSide / longest
-        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let resized = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            image.draw(in: CGRect(origin: .zero, size: size))
-        }
-        return resized.cgImage
+        downsampled(data, maxSide: 1024)
+    }
+
+    /// The image at most `maxSide` pixels on its longest side, upright.
+    /// Uses ImageIO, so it works the same on iPhone and Mac.
+    private static func downsampled(_ data: Data, maxSide: Int) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSide,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
     // MARK: - Vision
@@ -397,19 +400,11 @@ enum ScreenshotAnalyzer {
 
     /// Shrinks big screenshots and stores them as JPEG to save space and sync time.
     static func preparedImageData(from data: Data) -> Data {
-        guard let image = UIImage(data: data) else { return data }
-        let maxSide: CGFloat = 2000
-        let longest = max(image.size.width, image.size.height)
-        var output = image
-        if longest > maxSide {
-            let scale = maxSide / longest
-            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            output = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-                image.draw(in: CGRect(origin: .zero, size: size))
-            }
-        }
-        return output.jpegData(compressionQuality: 0.85) ?? data
+        guard let image = downsampled(data, maxSide: 2000) else { return data }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else { return data }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return data }
+        return output as Data
     }
 }

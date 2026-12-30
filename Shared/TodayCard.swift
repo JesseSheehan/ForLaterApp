@@ -32,7 +32,7 @@ struct TodayCard: View {
         .background {
             if !compact {
                 shape.fill(
-                    LinearGradient(colors: [Color.accentColor.opacity(0.12), Color(.secondarySystemBackground)],
+                    LinearGradient(colors: [Color.accentColor.opacity(0.12), Color.cardBackground],
                                    startPoint: .top, endPoint: .bottom)
                 )
             }
