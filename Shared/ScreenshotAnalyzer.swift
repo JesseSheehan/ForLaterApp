@@ -298,7 +298,7 @@ enum ScreenshotAnalyzer {
         let prompt = makePrompt(findings: findings, link: link, sharedText: sharedText, context: context)
 
         // iOS 27+: let the model look at the image itself, not just its text.
-        if #available(iOS 27.0, *), let imageData, let cgImage = modelImage(from: imageData) {
+        if #available(iOS 27.0, macOS 27.0, *), let imageData, let cgImage = modelImage(from: imageData) {
             do {
                 let session = makeSession()
                 let response = try await session.respond(generating: ScreenshotSummary.self) {
