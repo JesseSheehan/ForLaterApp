@@ -304,7 +304,8 @@ struct MacEditSheet: View {
                 allowsPhotoPicking: true,
                 isNew: isNew,
                 runsAIOnAppear: runsAI,
-                onCancel: onCancel ?? onFinish,
+                // Edits apply as you make them, so only a new card can be canceled.
+                onCancel: onCancel,
                 onDone: onFinish
             )
         }

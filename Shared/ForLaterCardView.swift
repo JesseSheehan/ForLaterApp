@@ -231,7 +231,9 @@ struct ForLaterCardView: View {
                 Button {
                     if item.nextStepRaw.isEmpty, !item.needsAnalysis, !isAnalyzing { item.nextStep = .review }
                     try? context.save()
-                    UserDefaults(suiteName: AppIdentifiers.appGroup)?.set(item.addToCalendar, forKey: Self.calendarDefaultKey)
+                    if isNew {
+                        UserDefaults(suiteName: AppIdentifiers.appGroup)?.set(item.addToCalendar, forKey: Self.calendarDefaultKey)
+                    }
                     // In the app, add the event now. From the share sheet, the
                     // app adds it next time it opens (after the AI fills in the date).
                     if allowsPhotoPicking, item.addToCalendar {
@@ -240,10 +242,15 @@ struct ForLaterCardView: View {
                     }
                     onDone()
                 } label: {
+                    #if os(macOS)
+                    // Words, not a checkmark, which could be read as marking it Done.
+                    Text(isNew ? "Save" : "OK")
+                    #else
                     Image(systemName: "checkmark")
+                        .accessibilityLabel("Save For Later")
+                    #endif
                 }
                 .disabled(item.category == nil)
-                .accessibilityLabel("Save For Later")
             }
         }
         .onAppear {
