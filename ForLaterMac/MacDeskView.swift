@@ -9,8 +9,9 @@ enum MacSection: Hashable {
     case archive
 }
 
-/// The main window: categories in a sidebar, the desk as a grid of cards,
-/// with the Today summary on top. Drop or paste a screenshot or link to
+/// The main window: categories in a sidebar, then one For Later at a time with
+/// its full screenshot, and a strip of cards below to move between them. The
+/// Today summary is the first page. Drop or paste a screenshot or link to
 /// add a For Later.
 struct MacDeskView: View {
     @Environment(\.modelContext) private var context
@@ -31,6 +32,8 @@ struct MacDeskView: View {
     @State private var generatingScope: String?
     @State private var isDropTargeted = false
     @Query private var allSettings: [AppSettings]
+    /// The page in focus. Swiping, the arrows and the strip all change it.
+    @State private var focus: MacPage?
     @AppStorage("macDeskSort") private var sortNewestFirst = true
 
     private var openItems: [ForLaterItem] {
@@ -69,7 +72,10 @@ struct MacDeskView: View {
             MacEditSheet(item: item, isNew: false, runsAI: false, onFinish: { editing = nil })
         }
         .sheet(item: $newItem) { item in
-            MacEditSheet(item: item, isNew: true, runsAI: newItemRunsAI, onFinish: { newItem = nil }, onCancel: {
+            MacEditSheet(item: item, isNew: true, runsAI: newItemRunsAI, onFinish: {
+                newItem = nil
+                show(item)
+            }, onCancel: {
                 context.delete(item)
                 try? context.save()
                 newItem = nil
@@ -164,42 +170,46 @@ struct MacDeskView: View {
 
     // MARK: Desk
 
-    private var desk: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                if allSettings.first?.summaryEnabled ?? true {
-                    let scope = TodaySummarizer.scopeKey(for: selectedCategory)
-                    TodayCard(
-                        title: selectedCategory.map { "\($0.name) today" } ?? "Today",
-                        summary: summaries[scope],
-                        items: openItems,
-                        isGenerating: generatingScope == scope,
-                        compact: true,
-                        onRefresh: { Task { await refreshSummary(force: true) } },
-                        onOpen: { editing = $0 },
-                        onDone: { complete($0) },
-                        onToggleChecked: { toggleChecked($0, scope: scope) }
-                    )
-                    .padding(16)
-                    .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
+    private var showsToday: Bool { allSettings.first?.summaryEnabled ?? true }
 
-                if visibleItems.isEmpty {
-                    ContentUnavailableView(
-                        "Your desk is clear",
-                        systemImage: "checkmark.seal",
-                        description: Text("Drop a screenshot or link here, paste one with Cmd+V, or press Cmd+N.")
-                    )
-                    .frame(maxWidth: .infinity, minHeight: 260)
-                } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 250, maximum: 360), spacing: 16)], alignment: .leading, spacing: 16) {
-                        ForEach(visibleItems) { item in
-                            MacItemCard(item: item, onOpen: { editing = item }, onDone: { complete(item) })
-                        }
+    private func page(for item: ForLaterItem) -> MacPage { .item(item.persistentModelID) }
+
+    private func allPages(for items: [ForLaterItem]) -> [MacPage] {
+        let first: [MacPage] = showsToday ? [.today] : []
+        return first + items.map { page(for: $0) }
+    }
+
+    private var desk: some View {
+        let items = visibleItems
+        let pages = allPages(for: items)
+        // If the page in focus is gone (done on the phone, say), use the first.
+        let current = focus.flatMap { pages.contains($0) ? $0 : nil } ?? pages.first
+        return Group {
+            if pages.isEmpty {
+                ContentUnavailableView(
+                    "Your desk is clear",
+                    systemImage: "checkmark.seal",
+                    description: Text(Self.addHint)
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 0) {
+                    HStack(spacing: 4) {
+                        stepButton(-1, from: current, in: pages)
+                        pager(items)
+                        stepButton(1, from: current, in: pages)
                     }
+                    .padding(.horizontal, 8)
+                    Divider()
+                    strip(items, current: current)
                 }
             }
-            .padding(20)
+        }
+        .onChange(of: section) { _, _ in focus = nil }
+        .onChange(of: pages) { oldPages, newPages in
+            // The focused card left the desk: go to the one that took its place.
+            guard let focus, !newPages.contains(focus), let index = oldPages.firstIndex(of: focus), !newPages.isEmpty else { return }
+            self.focus = newPages[min(index, newPages.count - 1)]
         }
         .navigationTitle(selectedCategory?.name ?? "All")
         .toolbar {
@@ -232,7 +242,130 @@ struct MacDeskView: View {
         }
     }
 
+    private static let addHint = "Drop a screenshot or link here, paste one with Cmd+V, or press Cmd+N."
+
+    /// One page at a time, side to side, like the cards on the iPhone.
+    private func pager(_ items: [ForLaterItem]) -> some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 0) {
+                if showsToday {
+                    todayPage
+                        .padding(20)
+                        .containerRelativeFrame([.horizontal, .vertical])
+                        .id(MacPage.today)
+                }
+                ForEach(items) { item in
+                    MacItemPage(item: item, onEdit: { editing = item }, onDone: { complete(item) })
+                        .padding(20)
+                        .containerRelativeFrame([.horizontal, .vertical])
+                        .id(page(for: item))
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: $focus)
+        // A fresh scroll view for each category, starting at its first page.
+        .id(section)
+    }
+
+    private var todayPage: some View {
+        let scope = TodaySummarizer.scopeKey(for: selectedCategory)
+        return TodayCard(
+            title: selectedCategory.map { "\($0.name) today" } ?? "Today",
+            summary: summaries[scope],
+            items: openItems,
+            isGenerating: generatingScope == scope,
+            onRefresh: { Task { await refreshSummary(force: true) } },
+            onOpen: { show($0) },
+            onDone: { complete($0) },
+            onToggleChecked: { toggleChecked($0, scope: scope) }
+        )
+        .frame(maxWidth: 680)
+        .frame(maxWidth: .infinity)
+    }
+
+    /// The arrows on either side. The left and right arrow keys work too.
+    private func stepButton(_ step: Int, from current: MacPage?, in pages: [MacPage]) -> some View {
+        let target = current.flatMap { pages.firstIndex(of: $0) }.map { $0 + step }
+        let isAvailable = target.map { pages.indices.contains($0) } ?? false
+        return Button {
+            if let target, pages.indices.contains(target) {
+                withAnimation(.snappy) { focus = pages[target] }
+            }
+        } label: {
+            Image(systemName: step < 0 ? "chevron.left" : "chevron.right")
+                .font(.title2.weight(.semibold))
+                .frame(width: 32, height: 60)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .opacity(isAvailable ? 1 : 0.25)
+        .disabled(!isAvailable)
+        .keyboardShortcut(step < 0 ? .leftArrow : .rightArrow, modifiers: [])
+        .accessibilityLabel(step < 0 ? "Previous card" : "Next card")
+    }
+
+    private func strip(_ items: [ForLaterItem], current: MacPage?) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 10) {
+                    if showsToday {
+                        MacStripTile(title: "Today", systemImage: "sun.max.fill", isFocused: current == .today) {
+                            withAnimation(.snappy) { focus = .today }
+                        }
+                        .id(MacPage.today)
+                    }
+                    ForEach(items) { item in
+                        MacStripTile(
+                            title: item.title.isEmpty ? "Untitled" : item.title,
+                            image: item.screenshot.flatMap { PlatformImage(data: $0) },
+                            systemImage: item.link.isEmpty ? "doc.text" : "link",
+                            highlight: item.highlightColor(),
+                            isFocused: current == page(for: item)
+                        ) {
+                            withAnimation(.snappy) { focus = page(for: item) }
+                        }
+                        .id(page(for: item))
+                        .contextMenu {
+                            Button("Edit…") { editing = item }
+                            Button("Done") { complete(item) }
+                            Divider()
+                            Button("Delete", role: .destructive) {
+                                context.delete(item)
+                                try? context.save()
+                            }
+                        }
+                    }
+                    if items.isEmpty {
+                        Text("Your desk is clear. \(Self.addHint)")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 8)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+            .frame(height: 122)
+            .onChange(of: current) { _, page in
+                guard let page else { return }
+                withAnimation(.snappy) { proxy.scrollTo(page, anchor: .center) }
+            }
+        }
+    }
+
     // MARK: Actions
+
+    /// Brings a card into focus once the desk has laid it out.
+    private func show(_ item: ForLaterItem) {
+        let target = page(for: item)
+        Task { @MainActor in
+            guard allPages(for: visibleItems).contains(target) else { return }
+            withAnimation(.snappy) { focus = target }
+        }
+    }
 
     private func addItem() {
         let item = ForLaterItem()
@@ -260,7 +393,10 @@ struct MacDeskView: View {
     private func complete(_ item: ForLaterItem) {
         let undo = withAnimation { Reminders.complete(item, in: context) }
         undoManager?.registerUndo(withTarget: item) { _ in
-            MainActor.assumeIsolated { withAnimation { undo() } }
+            MainActor.assumeIsolated {
+                withAnimation { undo() }
+                show(item)
+            }
         }
         undoManager?.setActionName("Done")
     }

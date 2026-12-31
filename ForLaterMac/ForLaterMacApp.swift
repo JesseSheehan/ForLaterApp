@@ -9,7 +9,7 @@ struct ForLaterMacApp: App {
     var body: some Scene {
         WindowGroup("For Later") {
             MacDeskView()
-                .frame(minWidth: 820, minHeight: 560)
+                .frame(minWidth: 940, minHeight: 620)
         }
         .modelContainer(DataStore.shared)
         .commands {
