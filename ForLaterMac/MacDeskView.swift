@@ -34,6 +34,7 @@ struct MacDeskView: View {
     @Query private var allSettings: [AppSettings]
     /// The page in focus. Swiping, the arrows and the strip all change it.
     @State private var focus: MacPage?
+    @AppStorage("macStripHeight") private var stripHeight = MacStripDivider.defaultHeight
     @AppStorage("macDeskSort") private var sortNewestFirst = true
 
     private var openItems: [ForLaterItem] {
@@ -193,15 +194,19 @@ struct MacDeskView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                VStack(spacing: 0) {
-                    HStack(spacing: 4) {
-                        stepButton(-1, from: current, in: pages)
-                        pager(items)
-                        stepButton(1, from: current, in: pages)
+                GeometryReader { proxy in
+                    // At most half the window, so the card in focus keeps its room.
+                    let maxStrip = max(proxy.size.height * 0.5, MacStripDivider.minHeight)
+                    VStack(spacing: 0) {
+                        HStack(spacing: 4) {
+                            stepButton(-1, from: current, in: pages)
+                            pager(items)
+                            stepButton(1, from: current, in: pages)
+                        }
+                        .padding(.horizontal, 8)
+                        MacStripDivider(height: $stripHeight, maxHeight: maxStrip)
+                        strip(items, current: current, height: min(stripHeight, maxStrip))
                     }
-                    .padding(.horizontal, 8)
-                    Divider()
-                    strip(items, current: current)
                 }
             }
         }
@@ -308,12 +313,12 @@ struct MacDeskView: View {
         .accessibilityLabel(step < 0 ? "Previous card" : "Next card")
     }
 
-    private func strip(_ items: [ForLaterItem], current: MacPage?) -> some View {
+    private func strip(_ items: [ForLaterItem], current: MacPage?, height: Double) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 10) {
                     if showsToday {
-                        MacStripTile(title: "Today", systemImage: "sun.max.fill", isFocused: current == .today) {
+                        MacStripTile(title: "Today", systemImage: "sun.max.fill", stripHeight: height, isFocused: current == .today) {
                             withAnimation(.snappy) { focus = .today }
                         }
                         .id(MacPage.today)
@@ -321,9 +326,10 @@ struct MacDeskView: View {
                     ForEach(items) { item in
                         MacStripTile(
                             title: item.title.isEmpty ? "Untitled" : item.title,
-                            image: item.screenshot.flatMap { PlatformImage(data: $0) },
+                            imageData: item.screenshot,
                             systemImage: item.link.isEmpty ? "doc.text" : "link",
                             highlight: item.highlightColor(),
+                            stripHeight: height,
                             isFocused: current == page(for: item)
                         ) {
                             withAnimation(.snappy) { focus = page(for: item) }
@@ -348,7 +354,7 @@ struct MacDeskView: View {
                 }
                 .padding(.horizontal, 16)
             }
-            .frame(height: 122)
+            .frame(height: height)
             .onChange(of: current) { _, page in
                 guard let page else { return }
                 withAnimation(.snappy) { proxy.scrollTo(page, anchor: .center) }
