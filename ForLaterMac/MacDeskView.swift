@@ -196,7 +196,7 @@ struct MacDeskView: View {
             } else {
                 GeometryReader { proxy in
                     // At most half the window, so the card in focus keeps its room.
-                    let maxStrip = max(proxy.size.height * 0.5, MacStripDivider.minHeight)
+                    let maxStrip = max(Double(proxy.size.height) * 0.5, MacStripDivider.minHeight)
                     VStack(spacing: 0) {
                         HStack(spacing: 4) {
                             stepButton(-1, from: current, in: pages)

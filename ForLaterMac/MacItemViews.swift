@@ -177,7 +177,7 @@ struct MacStripDivider: View {
                 .onChanged { value in
                     let start = startHeight ?? min(height, maxHeight)
                     startHeight = start
-                    height = min(max(start - value.translation.height, Self.minHeight), maxHeight)
+                    height = min(max(start - Double(value.translation.height), Self.minHeight), maxHeight)
                 }
                 .onEnded { _ in startHeight = nil }
         )
